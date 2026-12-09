@@ -25,6 +25,30 @@ OK = "#3ecf8e"
 PREVIEW = "#8eb6ff"
 WARN = "#e7c15a"
 ERROR = "#ff6b6b"
+SELECT = "#2c3548"
+
+# Cooler colors sit at the low end of each list, hotter colors at the high end.
+VIBE_COLOR = {
+    "chill": "#7eb6ff",
+    "release": "#8eb6ff",
+    "hypnotic": "#c4b5fd",
+    "dark": "#a78bfa",
+    "warm": "#ffb080",
+    "peak": "#ff6b4a",
+}
+RHYTHM_COLOR = {
+    "minimal": "#93a0b5",
+    "rolling": "#6aa6ff",
+    "bouncy": "#e7c15a",
+    "broken": "#e7a0e0",
+    "driving": "#ff8a3d",
+    "percussive": "#ff5d73",
+}
+SECTION_COLOR = {
+    "energy": "#ffb080",
+    "tone": "#c4b5fd",
+    "groove": "#7eb6ff",
+}
 
 VIBE_HELP = (
     ("warm", "Melodic, harmonic, soulful, uplifting, high tonal warmth"),
@@ -35,12 +59,12 @@ VIBE_HELP = (
     ("release", "Energy falling through the slice, breakdown or outro"),
 )
 RHYTHM_HELP = (
-    ("driving", "Steady 4/4 kick energy, strong onsets on the grid"),
-    ("rolling", "Sub-heavy looping groove, smooth low end"),
-    ("bouncy", "Swing and off-beat bass or hat movement"),
-    ("broken", "Irregular kicks, breakbeat, electro, UKG"),
-    ("minimal", "Sparse, stripped-back percussion"),
-    ("percussive", "Dense drums, polyrhythm, bright transient activity"),
+    ("driving", "Regular 4/4 with defined kick peaks, kicks and bass on the grid"),
+    ("rolling", "Garage-like groove, heavy sub rolling under the drums"),
+    ("bouncy", "Swung and funky, off-beat, wild bass that still repeats"),
+    ("broken", "Amen-style peaks that leave the 4/4, energy in the high band"),
+    ("minimal", "Sparse, each element a clear hit"),
+    ("percussive", "Tribal, jungle-color, Brazilian funk: tropical tone in the mid band"),
 )
 
 
@@ -100,19 +124,22 @@ class AutoTaggerApp(tk.Frame):
         self.inputs: list[Path] = []
         self.cached_files: list[Path] = []
         self.results_by_id: dict[str, auto_tagger.TrackResult] = {}
+        self.row_frames: dict[str, tk.Frame] = {}
         self.events: queue.Queue = queue.Queue()
         self.cancel_event = threading.Event()
         self.running = False
+        self.writing = False
         self.pending_autostart = False
         self._count_job: str | None = None
         self._suppress_path = False
         self._closing = False
         self.csv_path: Path | None = None
         self.log_path: Path | None = None
+        self.selected_key: str | None = None
+        self.pending_results: list[auto_tagger.TrackResult] = []
+        del dry_run, overwrite
 
         self.path_var = tk.StringVar()
-        self.dry_var = tk.BooleanVar(value=dry_run)
-        self.overwrite_var = tk.BooleanVar(value=overwrite)
         self.workers_var = tk.IntVar(value=max(1, workers))
         self.status_var = tk.StringVar(value="Drop a music folder to start. Subfolders are included.")
         self.progress_var = tk.DoubleVar(value=0.0)
@@ -121,8 +148,6 @@ class AutoTaggerApp(tk.Frame):
         self._poll()
         if initial_path is not None:
             self.set_inputs([initial_path], autostart=False)
-        self.dry_var.trace_add("write", lambda *_: self._refresh_run_button())
-        self._refresh_run_button()
 
     def _build(self) -> None:
         self._style_tree()
@@ -137,53 +162,10 @@ class AutoTaggerApp(tk.Frame):
             bg=BG,
             fg=TEXT,
             font=(self.font_family, 22, "bold"),
-        ).pack(anchor="w")
-        tk.Label(
-            header,
-            text="Vibe goes to Comment. Rhythm goes to Grouping and Comment 2, for Traktor Pro 4.",
-            bg=BG,
-            fg=MUTED,
-            font=(self.font_family, 10),
-        ).pack(anchor="w", pady=(2, 0))
-
-        options = tk.Frame(self, bg=BG)
-        options.pack(fill="x", padx=22, pady=(4, 8))
-        self.preview_check = tk.Checkbutton(
-            options,
-            text="Preview only — analyze and save a CSV, don't write tags",
-            variable=self.dry_var,
-            bg=BG,
-            fg=TEXT,
-            activebackground=BG,
-            activeforeground=TEXT,
-            selectcolor=SURFACE_2,
-            font=(self.font_family, 10),
-            highlightthickness=0,
-        )
-        self.preview_check.pack(side="left")
-        self.overwrite_check = tk.Checkbutton(
-            options,
-            text="Overwrite existing tags",
-            variable=self.overwrite_var,
-            bg=BG,
-            fg=TEXT,
-            activebackground=BG,
-            activeforeground=TEXT,
-            selectcolor=SURFACE_2,
-            font=(self.font_family, 10),
-            highlightthickness=0,
-        )
-        self.overwrite_check.pack(side="left", padx=(18, 0))
-
-        worker_box = tk.Frame(options, bg=BG)
+        ).pack(side="left", anchor="w")
+        worker_box = tk.Frame(header, bg=BG)
         worker_box.pack(side="right")
-        tk.Label(
-            worker_box,
-            text="Workers",
-            bg=BG,
-            fg=MUTED,
-            font=(self.font_family, 10),
-        ).pack(side="left", padx=(0, 8))
+        tk.Label(worker_box, text="Workers", bg=BG, fg=MUTED, font=(self.font_family, 10)).pack(side="left", padx=(0, 8))
         self.worker_spin = tk.Spinbox(
             worker_box,
             from_=1,
@@ -200,15 +182,17 @@ class AutoTaggerApp(tk.Frame):
             font=(self.font_family, 10),
         )
         self.worker_spin.pack(side="left")
-
-        self.drop = tk.Canvas(
+        tk.Label(
             self,
-            height=108,
-            bg=SURFACE,
-            highlightthickness=0,
-            bd=0,
-        )
-        self.drop.pack(fill="x", padx=22, pady=(4, 8))
+            text="Vibe goes to Comment. Rhythm goes to Grouping and Comment 2, for Traktor Pro 4.",
+            bg=BG,
+            fg=MUTED,
+            font=(self.font_family, 10),
+            anchor="w",
+        ).pack(fill="x", padx=22)
+
+        self.drop = tk.Canvas(self, height=92, bg=SURFACE, highlightthickness=0, bd=0)
+        self.drop.pack(fill="x", padx=22, pady=(12, 8))
         self.drop.bind("<Configure>", self._draw_drop)
         self.drop.bind("<Button-1>", lambda _event: self.browse())
 
@@ -234,7 +218,7 @@ class AutoTaggerApp(tk.Frame):
 
         actions = tk.Frame(self, bg=BG)
         actions.pack(fill="x", padx=22, pady=(0, 8))
-        self.run_button = self._button(actions, "Preview", self.start, primary=True)
+        self.run_button = self._button(actions, "Analyze", self.start, primary=True)
         self.run_button.pack(side="left")
         self.cancel_button = self._button(actions, "Cancel", self.cancel, primary=False)
         self.cancel_button.pack(side="left", padx=(8, 0))
@@ -258,51 +242,65 @@ class AutoTaggerApp(tk.Frame):
 
         table_wrap = tk.Frame(self, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
         table_wrap.pack(fill="both", expand=True, padx=22, pady=(0, 8))
-        columns = ("track", "bpm", "vibe", "rhythm", "status")
-        self.tree = ttk.Treeview(
-            table_wrap,
-            columns=columns,
-            show="headings",
-            style="Tracks.Treeview",
-            selectmode="browse",
-        )
-        headings = (
-            ("track", "Track", 420),
-            ("bpm", "BPM", 70),
-            ("vibe", "Vibe", 110),
-            ("rhythm", "Rhythm", 120),
-            ("status", "Status", 130),
-        )
-        for key, title, width in headings:
-            self.tree.heading(key, text=title)
-            self.tree.column(key, width=width, minwidth=60, anchor="w", stretch=key == "track")
-        scroll = ttk.Scrollbar(table_wrap, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=scroll.set)
-        self.tree.pack(side="left", fill="both", expand=True)
-        scroll.pack(side="right", fill="y")
-        self.tree.bind("<<TreeviewSelect>>", self._on_select)
-        self.tree.tag_configure("tagged", foreground=OK)
-        self.tree.tag_configure("dry-run", foreground=PREVIEW)
-        self.tree.tag_configure("dry-run (skip)", foreground=MUTED)
-        self.tree.tag_configure("skipped", foreground=MUTED)
-        self.tree.tag_configure("error", foreground=ERROR)
+        header = tk.Frame(table_wrap, bg=SURFACE_2)
+        header.pack(fill="x")
+        for text, width in (
+            ("Track", 0),
+            ("BPM", 8),
+            ("Vibe", 12),
+            ("Rhythm", 12),
+            ("Was", 18),
+            ("", 12),
+        ):
+            label = tk.Label(
+                header,
+                text=text,
+                bg=SURFACE_2,
+                fg=MUTED,
+                font=(self.font_family, 10, "bold"),
+                anchor="w",
+                padx=8,
+                pady=6,
+            )
+            if width:
+                label.pack(side="left")
+                label.configure(width=width)
+            else:
+                label.pack(side="left", fill="x", expand=True)
 
+        self.list_canvas = tk.Canvas(table_wrap, bg=SURFACE, highlightthickness=0, bd=0)
+        scroll = ttk.Scrollbar(table_wrap, orient="vertical", command=self.list_canvas.yview)
+        self.list_inner = tk.Frame(self.list_canvas, bg=SURFACE)
+        self.list_window = self.list_canvas.create_window((0, 0), window=self.list_inner, anchor="nw")
+        self.list_inner.bind("<Configure>", self._on_list_configure)
+        self.list_canvas.bind("<Configure>", self._on_list_canvas_configure)
+        self.list_canvas.configure(yscrollcommand=scroll.set)
+        self.list_canvas.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        self.list_canvas.bind("<Enter>", lambda _e: self.list_canvas.bind_all("<MouseWheel>", self._on_list_wheel))
+        self.list_canvas.bind("<Leave>", lambda _e: self.list_canvas.unbind_all("<MouseWheel>"))
+
+        details_wrap = tk.Frame(self, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
+        details_wrap.pack(fill="x", padx=22, pady=(0, 8))
         self.details = tk.Text(
-            self,
-            height=7,
+            details_wrap,
+            height=12,
             bg=SURFACE,
             fg=TEXT,
             insertbackground=TEXT,
             relief="flat",
-            highlightthickness=1,
-            highlightbackground=BORDER,
-            font=("Consolas", 9),
+            highlightthickness=0,
+            font=("Consolas", 10),
             wrap="word",
-            padx=10,
-            pady=8,
+            padx=12,
+            pady=10,
         )
-        self.details.pack(fill="x", padx=22, pady=(0, 8))
-        self.details.insert("1.0", "Select a track to see BPM, scores, and the measurements behind the labels.")
+        details_scroll = ttk.Scrollbar(details_wrap, orient="vertical", command=self.details.yview)
+        self.details.configure(yscrollcommand=details_scroll.set)
+        self.details.pack(side="left", fill="both", expand=True)
+        details_scroll.pack(side="right", fill="y")
+        self._configure_detail_tags()
+        self._set_details_plain("Select a track to see the scores and the measurements behind the labels.")
         self.details.bind("<Key>", self._readonly_key)
 
         footer = tk.Frame(self, bg=BG)
@@ -318,7 +316,23 @@ class AutoTaggerApp(tk.Frame):
 
         self._register_drop()
         if self.dnd_factory is None:
-            self.status_var.set("Drag and drop is unavailable. Use Browse, then Run. Install tkinterdnd2 to drop folders.")
+            self.status_var.set("Drag and drop is unavailable. Use Browse, then Analyze. Install tkinterdnd2 to drop folders.")
+
+    def _configure_detail_tags(self) -> None:
+        mono = ("Consolas", 10)
+        self.details.tag_configure("title", font=(self.font_family, 12, "bold"), foreground=TEXT)
+        self.details.tag_configure("muted", font=mono, foreground=MUTED)
+        self.details.tag_configure("body", font=mono, foreground=TEXT)
+        self.details.tag_configure("error", font=mono, foreground=ERROR)
+        for name, color in SECTION_COLOR.items():
+            self.details.tag_configure(f"head_{name}", font=(self.font_family, 9, "bold"), foreground=color)
+        self.details.tag_configure("head_scores", font=(self.font_family, 9, "bold"), foreground=TEXT)
+        for name, color in VIBE_COLOR.items():
+            self.details.tag_configure(f"vibe_{name}", font=(mono[0], 10, "bold"), foreground=color)
+            self.details.tag_configure(f"vibe_dim_{name}", font=mono, foreground=color)
+        for name, color in RHYTHM_COLOR.items():
+            self.details.tag_configure(f"rhythm_{name}", font=(mono[0], 10, "bold"), foreground=color)
+            self.details.tag_configure(f"rhythm_dim_{name}", font=mono, foreground=color)
 
     def _style_tree(self) -> None:
         style = ttk.Style(self)
@@ -326,27 +340,6 @@ class AutoTaggerApp(tk.Frame):
             style.theme_use("clam")
         except tk.TclError:
             pass
-        style.configure(
-            "Tracks.Treeview",
-            background=SURFACE,
-            fieldbackground=SURFACE,
-            foreground=TEXT,
-            borderwidth=0,
-            rowheight=28,
-            font=(self.font_family, 10),
-        )
-        style.configure(
-            "Tracks.Treeview.Heading",
-            background=SURFACE_2,
-            foreground=MUTED,
-            relief="flat",
-            font=(self.font_family, 10, "bold"),
-        )
-        style.map(
-            "Tracks.Treeview",
-            background=[("selected", "#2c3548")],
-            foreground=[("selected", "#ffffff")],
-        )
         style.configure(
             "Accent.Horizontal.TProgressbar",
             troughcolor=SURFACE_2,
@@ -369,6 +362,7 @@ class AutoTaggerApp(tk.Frame):
             fg=fg,
             activebackground=active,
             activeforeground=fg,
+            disabledforeground=MUTED,
             relief="flat",
             bd=0,
             padx=14,
@@ -376,6 +370,15 @@ class AutoTaggerApp(tk.Frame):
             font=(self.font_family, 10, "bold" if primary else "normal"),
             cursor="hand2",
         )
+
+    def _on_list_configure(self, _event=None) -> None:
+        self.list_canvas.configure(scrollregion=self.list_canvas.bbox("all"))
+
+    def _on_list_canvas_configure(self, event) -> None:
+        self.list_canvas.itemconfigure(self.list_window, width=event.width)
+
+    def _on_list_wheel(self, event) -> None:
+        self.list_canvas.yview_scroll(int(-event.delta / 120), "units")
 
     def _register_drop(self) -> None:
         if self.dnd_factory is None:
@@ -397,15 +400,7 @@ class AutoTaggerApp(tk.Frame):
         width = max(self.drop.winfo_width(), 10)
         height = max(self.drop.winfo_height(), 10)
         outline = ACCENT if getattr(self, "_drop_hot", False) else "#46506a"
-        self.drop.create_rectangle(
-            6,
-            6,
-            width - 6,
-            height - 6,
-            outline=outline,
-            width=2,
-            dash=(5, 4),
-        )
+        self.drop.create_rectangle(6, 6, width - 6, height - 6, outline=outline, width=2, dash=(5, 4))
         title = "Drop a music folder here"
         subtitle = "mp3, flac, wav, aiff, m4a  ·  click to browse  ·  the run starts on drop"
         if self.inputs:
@@ -414,20 +409,8 @@ class AutoTaggerApp(tk.Frame):
             count = len(self.cached_files)
             extra = f"  ·  {len(self.inputs)} items" if len(self.inputs) > 1 else ""
             subtitle = f"{count} audio file(s){extra}"
-        self.drop.create_text(
-            width / 2,
-            height / 2 - 12,
-            text=title,
-            fill=TEXT,
-            font=(self.font_family, 14, "bold"),
-        )
-        self.drop.create_text(
-            width / 2,
-            height / 2 + 14,
-            text=subtitle,
-            fill=MUTED,
-            font=(self.font_family, 10),
-        )
+        self.drop.create_text(width / 2, height / 2 - 12, text=title, fill=TEXT, font=(self.font_family, 14, "bold"))
+        self.drop.create_text(width / 2, height / 2 + 14, text=subtitle, fill=MUTED, font=(self.font_family, 10))
 
     def _set_drop_hot(self, hot: bool) -> None:
         self._drop_hot = hot
@@ -502,22 +485,13 @@ class AutoTaggerApp(tk.Frame):
         if workers < 1:
             messagebox.showerror("Auto Tagger", "Use at least one worker.")
             return
-        dry_run = bool(self.dry_var.get())
-        overwrite = bool(self.overwrite_var.get())
-        if overwrite and not dry_run:
-            proceed = messagebox.askyesno(
-                "Overwrite tags",
-                "Replace Comment and Grouping on tracks that already have both filled in?",
-            )
-            if not proceed:
-                return
-        self._begin_run(dry_run, overwrite, workers)
+        self.pending_results = []
+        self._begin_run(True, False, workers)
 
     def _begin_run(self, dry_run: bool, overwrite: bool, workers: int) -> None:
         self.running = True
         self.cancel_event.clear()
-        self.results_by_id.clear()
-        self.tree.delete(*self.tree.get_children())
+        self._clear_rows()
         self.progress_var.set(0)
         self.csv_path = None
         self.csv_button.configure(state="disabled")
@@ -526,14 +500,13 @@ class AutoTaggerApp(tk.Frame):
         roots = list(self.inputs)
         self.log_path = auto_tagger.log_file_for(roots or files)
         self.log_button.configure(state="normal")
-        mode = "Previewing" if dry_run else "Tagging"
         capped = min(max(1, workers), 4)
         worker_note = f"{capped} worker(s)" if capped == workers else f"{capped} worker(s) (capped from {workers})"
-        self.status_var.set(f"{mode} {len(files)} file(s) on {worker_note}…")
-        self._set_details(
+        self.status_var.set(f"Analyzing {len(files)} file(s) on {worker_note}…")
+        self._set_details_plain(
             f"Log: {self.log_path}\n\n"
             "Each track uses a 60 second mono slice at 22050 Hz, starting 35% of the way into the file. "
-            "If a worker runs out of memory, that track is retried on its own and the reason is written to the log."
+            "Nothing is written until you press Write or Rewrite on that track."
         )
         thread = threading.Thread(
             target=self._run_worker,
@@ -634,8 +607,8 @@ class AutoTaggerApp(tk.Frame):
         lines.extend(
             [
                 "",
-                "Tracks that already have both a Comment and a Grouping (or Comment 2)",
-                "are skipped unless Overwrite is ticked.",
+                "Analyze always predicts, even when a file already has labels.",
+                "Write or Rewrite on a row asks before that file is changed.",
             ]
         )
         body.insert("1.0", "\n".join(lines))
@@ -673,8 +646,8 @@ class AutoTaggerApp(tk.Frame):
     def _handle_event(self, event) -> None:
         kind = event[0]
         if kind == "count":
-            _files, missing = event[1], event[2]
             self.cached_files = event[1]
+            missing = event[2]
             self._draw_drop()
             if missing:
                 self.status_var.set("Path not found: " + missing[0])
@@ -709,67 +682,275 @@ class AutoTaggerApp(tk.Frame):
             if self.log_path is not None:
                 summary += f"  Log: {self.log_path}"
             self.status_var.set(summary)
+            self.pending_results = list(results)
+            self._show_track_report(results)
             if self._closing:
                 self.master.destroy()
+        elif kind == "written":
+            result, written = event[1], event[2]
+            self.writing = False
+            self._set_busy(False)
+            self._refresh_row(result)
+            if self.selected_key == _key(result):
+                self._show_result(result)
+            verb = "Rewrote" if written and (result.existing_vibe or result.existing_rhythm) else "Wrote"
+            self.status_var.set(f"{verb} {result.track}" if written else f"Could not write {result.track}")
         elif kind == "failed":
             self.running = False
+            self.writing = False
             self._set_busy(False)
             self.status_var.set(event[1])
             messagebox.showerror("Auto Tagger", event[1])
 
-    def _insert_result(self, result: auto_tagger.TrackResult) -> None:
-        bpm = f"{result.bpm:.1f}" if result.bpm else ""
-        tag = result.status if result.status in {"tagged", "dry-run", "dry-run (skip)", "skipped", "error"} else ""
-        item = self.tree.insert(
-            "",
-            "end",
-            values=(result.track, bpm, result.vibe or "", result.rhythm or "", result.status),
-            tags=(tag,) if tag else (),
+    def _clear_rows(self) -> None:
+        for child in self.list_inner.winfo_children():
+            child.destroy()
+        self.results_by_id.clear()
+        self.row_frames.clear()
+        self.selected_key = None
+
+    def _show_track_report(self, results: list[auto_tagger.TrackResult]) -> None:
+        ordered = sorted(results, key=lambda item: item.track.lower())
+        self._clear_rows()
+        for result in ordered:
+            self._insert_result(result, follow=False)
+        self.list_canvas.yview_moveto(0)
+        if ordered:
+            self._select(_key(ordered[0]))
+        else:
+            self._set_details_plain("No tracks were analyzed.")
+
+    def _insert_result(self, result: auto_tagger.TrackResult, *, follow: bool = True) -> None:
+        key = _key(result)
+        self.results_by_id[key] = result
+        row = tk.Frame(self.list_inner, bg=SURFACE)
+        row.pack(fill="x")
+        self.row_frames[key] = row
+
+        name = tk.Label(row, text=result.track, bg=SURFACE, fg=TEXT, anchor="w", font=(self.font_family, 10), padx=8)
+        name.pack(side="left", fill="x", expand=True)
+        bpm = f"{result.bpm:.1f}" if result.bpm else "—"
+        bpm_label = tk.Label(row, text=bpm, bg=SURFACE, fg=TEXT, width=8, anchor="w", font=("Consolas", 10))
+        bpm_label.pack(side="left")
+        vibe = tk.Label(
+            row,
+            text=result.vibe or "—",
+            bg=SURFACE,
+            fg=VIBE_COLOR.get(result.vibe or "", MUTED),
+            width=12,
+            anchor="w",
+            font=(self.font_family, 10, "bold"),
         )
-        self.results_by_id[item] = result
-        self.tree.see(item)
+        vibe.pack(side="left")
+        rhythm = tk.Label(
+            row,
+            text=result.rhythm or "—",
+            bg=SURFACE,
+            fg=RHYTHM_COLOR.get(result.rhythm or "", MUTED),
+            width=12,
+            anchor="w",
+            font=(self.font_family, 10, "bold"),
+        )
+        rhythm.pack(side="left")
+        was = "—"
+        if result.existing_vibe or result.existing_rhythm:
+            was = f"{result.existing_vibe or '—'} / {result.existing_rhythm or '—'}"
+        was_label = tk.Label(row, text=was, bg=SURFACE, fg=MUTED, width=18, anchor="w", font=(self.font_family, 9))
+        was_label.pack(side="left")
+        action = "Rewrite" if result.existing_vibe or result.existing_rhythm else "Write"
+        if result.status == auto_tagger.STATUS_TAGGED:
+            action = "Rewrite"
+        button = self._button(row, action, lambda r=result: self.write_track(r), primary=False)
+        button.pack(side="right", padx=8, pady=3)
+        if result.status == auto_tagger.STATUS_ERROR or not result.vibe or not result.rhythm:
+            button.configure(state="disabled")
+        row.action_button = button  # type: ignore[attr-defined]
 
-    def _on_select(self, _event) -> None:
-        selected = self.tree.selection()
-        if not selected:
-            return
-        result = self.results_by_id.get(selected[0])
-        if result is None:
-            return
-        text = f"{result.path}\n{result.status} — {result.message}\n\n{result.details}".strip()
-        self._set_details(text)
+        for widget in (row, name, bpm_label, vibe, rhythm, was_label):
+            widget.bind("<Button-1>", lambda _event, item=result: self._select(_key(item)))
+        if follow:
+            self.list_canvas.update_idletasks()
+            self.list_canvas.yview_moveto(1.0)
+        self._paint_row(key)
 
-    def _set_details(self, text: str) -> None:
+    def _refresh_row(self, result: auto_tagger.TrackResult) -> None:
+        key = _key(result)
+        frame = self.row_frames.get(key)
+        if frame is None:
+            return
+        self.results_by_id[key] = result
+        labels = [child for child in frame.winfo_children() if isinstance(child, tk.Label)]
+        if len(labels) >= 5:
+            labels[1].configure(text=f"{result.bpm:.1f}" if result.bpm else "—")
+            labels[2].configure(text=result.vibe or "—", fg=VIBE_COLOR.get(result.vibe or "", MUTED))
+            labels[3].configure(text=result.rhythm or "—", fg=RHYTHM_COLOR.get(result.rhythm or "", MUTED))
+        button = getattr(frame, "action_button", None)
+        if button is not None:
+            button.configure(text="Rewrite" if result.status == auto_tagger.STATUS_TAGGED or result.existing_vibe or result.existing_rhythm else "Write")
+
+    def _paint_row(self, key: str) -> None:
+        frame = self.row_frames.get(key)
+        if frame is None:
+            return
+        bg = SELECT if key == self.selected_key else SURFACE
+        frame.configure(bg=bg)
+        for child in frame.winfo_children():
+            if isinstance(child, tk.Label):
+                child.configure(bg=bg)
+
+    def _select(self, key: str) -> None:
+        previous = self.selected_key
+        self.selected_key = key
+        if previous:
+            self._paint_row(previous)
+        self._paint_row(key)
+        result = self.results_by_id.get(key)
+        if result is not None:
+            self._show_result(result)
+
+    def _show_result(self, result: auto_tagger.TrackResult) -> None:
+        self.details.configure(state="normal")
         self.details.delete("1.0", "end")
-        self.details.insert("1.0", text)
+        self._put(result.track + "\n", "title")
+        status = result.status
+        if result.status == auto_tagger.STATUS_ERROR:
+            self._put(f"{status} — {result.message}\n\n", "error")
+            self._put(result.details or "", "muted")
+            self.details.configure(state="disabled")
+            return
+        self._put(f"{status} — {result.message}\n\n", "muted")
+        self._put("Chosen\n", "head_scores")
+        self._put_label(result.vibe, "vibe", bold=True)
+        self._put("   /   ", "body")
+        self._put_label(result.rhythm, "rhythm", bold=True)
+        self._put("\n\n", "body")
+        if result.existing_vibe or result.existing_rhythm:
+            self._put("Already on the file\n", "head_scores")
+            self._put_label(result.existing_vibe, "vibe", bold=False)
+            self._put("   /   ", "body")
+            self._put_label(result.existing_rhythm, "rhythm", bold=False)
+            self._put("\n\n", "body")
+        measurements = _measurement_groups(result.details)
+        for title, section, line in measurements:
+            self._put(title + "\n", f"head_{section}")
+            self._put(line + "\n\n", "body")
+        if result.vibe_scores:
+            self._put("Vibe scores\n", "head_scores")
+            self._put_scores(result.vibe_scores, auto_tagger.VIBES, "vibe", result.vibe)
+            self._put("\n", "body")
+        if result.rhythm_scores:
+            self._put("Rhythm scores\n", "head_scores")
+            self._put_scores(result.rhythm_scores, auto_tagger.RHYTHMS, "rhythm", result.rhythm)
+        self.details.configure(state="disabled")
+
+    def _put(self, text: str, tag: str) -> None:
+        self.details.insert("end", text, tag)
+
+    def _put_label(self, name: str | None, kind: str, *, bold: bool) -> None:
+        label = name or "—"
+        known = VIBE_COLOR if kind == "vibe" else RHYTHM_COLOR
+        if label not in known:
+            self._put(label, "body")
+            return
+        tag = f"{kind}_{label}" if bold else f"{kind}_dim_{label}"
+        self._put(label, tag)
+
+    def _put_scores(self, scores: dict[str, float], order: tuple[str, ...], kind: str, chosen: str | None) -> None:
+        top = max(scores.values()) if scores else 1.0
+        for index, name in enumerate(order):
+            if index:
+                self._put("    ", "body")
+            value = scores.get(name, 0.0)
+            strong = name == chosen or (top > 0 and value >= top - 0.05)
+            tag = f"{kind}_{name}" if strong else f"{kind}_dim_{name}"
+            self._put(f"{name} {value:.2f}", tag)
+        self._put("\n", "body")
+
+    def _set_details_plain(self, text: str) -> None:
+        self.details.configure(state="normal")
+        self.details.delete("1.0", "end")
+        self.details.insert("1.0", text, "body")
+        self.details.configure(state="disabled")
 
     def _readonly_key(self, event) -> str | None:
         if event.state & 4 and event.keysym.lower() in {"c", "a"}:
             return None
         return "break"
 
+    def write_track(self, result: auto_tagger.TrackResult) -> None:
+        """Ask, then write this one track."""
+
+        if self.running or self.writing or self._closing:
+            return
+        if result.status == auto_tagger.STATUS_ERROR or not result.vibe or not result.rhythm:
+            return
+        replacing = bool(result.existing_vibe or result.existing_rhythm)
+        verb = "Rewrite" if replacing else "Write"
+        lines = [f"{verb} {result.track}?", ""]
+        if replacing:
+            lines.append(
+                f"{result.existing_vibe or '—'} / {result.existing_rhythm or '—'}    →    {result.vibe} / {result.rhythm}"
+            )
+        else:
+            lines.append(f"{result.vibe} / {result.rhythm}")
+        if not messagebox.askyesno(verb, "\n".join(lines), parent=self.master):
+            return
+        self.writing = True
+        self._set_busy(True)
+        self.status_var.set(f"Writing {result.track}…")
+        threading.Thread(target=self._write_worker, args=(result,), daemon=False).start()
+
+    def _write_worker(self, result: auto_tagger.TrackResult) -> None:
+        try:
+            written = auto_tagger.apply_predictions([result])
+            self.events.put(("written", result, written))
+        except Exception as exc:
+            self.events.put(("failed", str(exc)))
+
     def _set_busy(self, busy: bool) -> None:
         state = "disabled" if busy else "normal"
-        for widget in (
-            self.run_button,
-            self.browse_button,
-            self.preview_check,
-            self.overwrite_check,
-            self.worker_spin,
-            self.path_entry,
-        ):
+        for widget in (self.run_button, self.browse_button, self.worker_spin, self.path_entry):
             widget.configure(state=state)
         self.cancel_button.configure(state="normal" if busy else "disabled")
-        if not busy:
-            self._refresh_run_button()
+        for key, frame in self.row_frames.items():
+            button = getattr(frame, "action_button", None)
+            result = self.results_by_id.get(key)
+            if button is None or result is None:
+                continue
+            writable = bool(result.vibe and result.rhythm and result.status != auto_tagger.STATUS_ERROR)
+            button.configure(state="disabled" if busy or not writable else "normal")
 
-    def _refresh_run_button(self) -> None:
-        if self.running:
-            return
-        if self.dry_var.get():
-            self.run_button.configure(text="Preview", bg=ACCENT, fg="#1a1008", activebackground=ACCENT_ACTIVE)
+
+def _key(result: auto_tagger.TrackResult) -> str:
+    return result.path
+
+
+def _measurement_groups(details: str) -> list[tuple[str, str, str]]:
+    """Pull the plain measurement lines into Energy, Tone, and Groove."""
+
+    energy: list[str] = []
+    tone: list[str] = []
+    groove: list[str] = []
+    for raw in details.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("Existing") or line.startswith("Slice:") or line.startswith("Chosen"):
+            continue
+        if line.startswith("Vibe scores") or line.startswith("Rhythm scores"):
+            continue
+        if line.startswith("BPM") or line.startswith("RMS"):
+            energy.append(line)
+        elif line.startswith("Centroid") or line.startswith("harmonic"):
+            tone.append(line)
         else:
-            self.run_button.configure(text="Write tags", bg="#e25b2a", fg="#1a1008", activebackground=ACCENT_ACTIVE)
+            groove.append(line)
+    groups = []
+    if energy:
+        groups.append(("Energy", "energy", "    ".join(energy)))
+    if tone:
+        groups.append(("Tone", "tone", "    ".join(tone)))
+    if groove:
+        groups.append(("Groove", "groove", "    ".join(groove)))
+    return groups
 
 
 def _summary(results: list[auto_tagger.TrackResult]) -> str:

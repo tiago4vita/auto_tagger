@@ -26,7 +26,7 @@ import warnings
 from collections import deque
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 
@@ -123,6 +123,10 @@ SYNC_LO, SYNC_HI = 0.32, 0.70
 PERC_LO, PERC_HI = 0.20, 0.80
 CLARITY_LO, CLARITY_HI = 2.0, 9.0
 HF_LOG_LO, HF_LOG_HI = -4.0, 0.5
+# Shares of energy from 20 Hz up. Mid is the body of hand drums and funk percussion.
+# High is the snare crack and hat band that an amen break uses to step off the grid.
+MID_LO, MID_HI = 0.18, 0.55
+HIGH_SHARE_LO, HIGH_SHARE_HI = 0.04, 0.30
 
 
 @dataclass
@@ -134,6 +138,10 @@ class TrackResult:
     bpm: float | None = None
     vibe: str | None = None
     rhythm: str | None = None
+    existing_vibe: str = ""
+    existing_rhythm: str = ""
+    vibe_scores: dict[str, float] = field(default_factory=dict)
+    rhythm_scores: dict[str, float] = field(default_factory=dict)
     status: str = STATUS_ERROR
     message: str = ""
     details: str = ""
@@ -166,6 +174,8 @@ class Features:
     swing: float
     ioi_entropy: float
     hf_transient: float
+    mid_ratio: float
+    high_ratio: float
     percussive_ratio: float
     tempogram_clarity: float
 
@@ -196,6 +206,8 @@ class Scaled:
     swing: float
     ioi_ent: float
     hf: float
+    mid: float
+    high_share: float
     percussive: float
 
 
@@ -289,19 +301,9 @@ def process_one(task: tuple) -> TrackResult:
     LOGGER.info("start %s lite=%s", path, lite)
     try:
         comment, grouping = read_tags(path)
-        populated = bool(comment.strip()) and bool(grouping.strip())
-        if populated and not overwrite and not dry_run:
-            result.vibe = comment.strip()
-            result.rhythm = grouping.strip()
-            result.status = STATUS_SKIPPED
-            result.message = "Comment and Grouping are already set"
-            result.details = (
-                f"Existing Comment: {comment.strip()}\n"
-                f"Existing Grouping / Comment 2: {grouping.strip()}\n"
-                "Run again with overwrite to replace both tags."
-            )
-            LOGGER.info("skip %s comment and grouping already set", path.name)
-            return result
+        result.existing_vibe = comment.strip()
+        result.existing_rhythm = grouping.strip()
+        populated = bool(result.existing_vibe) and bool(result.existing_rhythm)
 
         duration = probe_duration(path)
         samples = load_analysis_slice(path, duration, lite=lite)
@@ -312,15 +314,35 @@ def process_one(task: tuple) -> TrackResult:
         result.bpm = features.bpm if features.bpm > 0 else None
         result.vibe = vibe
         result.rhythm = rhythm
+        result.vibe_scores = dict(vibe_scores)
+        result.rhythm_scores = dict(rhythm_scores)
         result.details = describe_features(features, vibe, rhythm, vibe_scores, rhythm_scores)
+        if result.existing_vibe or result.existing_rhythm:
+            result.details = (
+                f"Existing Comment: {result.existing_vibe or '—'}\n"
+                f"Existing Grouping / Comment 2: {result.existing_rhythm or '—'}\n"
+                + result.details
+            )
 
-        if dry_run:
-            result.status = STATUS_DRY_SKIP if populated and not overwrite else STATUS_DRY
-            if result.status == STATUS_DRY_SKIP:
-                result.message = "Would skip — both tags are already set"
+        if dry_run or (populated and not overwrite):
+            result.status = STATUS_DRY if dry_run else STATUS_SKIPPED
+            if populated:
+                result.message = (
+                    f"Already {result.existing_vibe} / {result.existing_rhythm}. "
+                    f"Predicted {vibe} / {rhythm}. Not written."
+                )
             else:
-                result.message = "Preview only — file was not modified"
-            LOGGER.info("done %s %s / %s bpm=%s %s", path.name, vibe, rhythm, result.bpm, result.status)
+                result.message = "Predicted. Nothing written."
+            LOGGER.info(
+                "done %s %s / %s bpm=%s %s existing=%s/%s",
+                path.name,
+                vibe,
+                rhythm,
+                result.bpm,
+                result.status,
+                result.existing_vibe or "-",
+                result.existing_rhythm or "-",
+            )
             return result
 
         write_tags(path, vibe, rhythm)
@@ -334,6 +356,34 @@ def process_one(task: tuple) -> TrackResult:
         result.details = traceback.format_exc()
         LOGGER.error("failed %s — %s\n%s", path, result.message, result.details)
         return result
+
+
+def apply_predictions(results: list[TrackResult]) -> int:
+    """Write the vibe and rhythm already stored on each result. Returns how many files changed."""
+
+    written = 0
+    for result in results:
+        if result.status == STATUS_ERROR or not result.vibe or not result.rhythm:
+            continue
+        if result.vibe not in VIBES or result.rhythm not in RHYTHMS:
+            continue
+        try:
+            write_tags(Path(result.path), result.vibe, result.rhythm)
+        except Exception as exc:
+            result.status = STATUS_ERROR
+            result.message = _short_error(exc)
+            result.details = traceback.format_exc()
+            LOGGER.error("failed %s — %s\n%s", result.path, result.message, result.details)
+            continue
+        replaced = bool(result.existing_vibe or result.existing_rhythm)
+        result.status = STATUS_TAGGED
+        if replaced:
+            result.message = f"Replaced {result.existing_vibe or '—'} / {result.existing_rhythm or '—'}."
+        else:
+            result.message = "Wrote Comment, Grouping, and Comment 2."
+        LOGGER.info("wrote %s %s / %s", result.track, result.vibe, result.rhythm)
+        written += 1
+    return written
 
 
 def run_batch(
@@ -480,6 +530,15 @@ def run_batch(
         if bar is not None:
             bar.close()
     errors = sum(1 for result in results if result.status == STATUS_ERROR)
+    for result in sorted(results, key=lambda item: item.track.lower()):
+        LOGGER.info(
+            "result %s bpm=%s vibe=%s rhythm=%s status=%s",
+            result.track,
+            _format_bpm(result.bpm) or "-",
+            result.vibe or "-",
+            result.rhythm or "-",
+            result.status,
+        )
     LOGGER.info("session done finished=%d errors=%d log=%s", len(results), errors, destination)
     return results
 
@@ -823,6 +882,7 @@ def extract_features(samples: np.ndarray, sample_rate: int) -> Features:
     magnitudes = np.abs(librosa.stft(y, n_fft=N_FFT, hop_length=HOP_LENGTH))
     freqs = librosa.fft_frequencies(sr=sample_rate, n_fft=N_FFT)
     sub_ratio, sub_continuity = _sub_bass(magnitudes, freqs)
+    mid_ratio, high_ratio = _band_shares(magnitudes, freqs)
     hf_transient = _high_frequency_flux(magnitudes, freqs)
 
     bpm, beat_regularity, syncopation, clarity = _groove(onset_env, sample_rate, librosa)
@@ -862,6 +922,8 @@ def extract_features(samples: np.ndarray, sample_rate: int) -> Features:
         swing=float(np.clip(_finite(swing), 0.0, 1.0)),
         ioi_entropy=float(np.clip(_finite(ioi_entropy), 0.0, 1.0)),
         hf_transient=_finite(hf_transient),
+        mid_ratio=_finite(mid_ratio),
+        high_ratio=_finite(high_ratio),
         percussive_ratio=float(np.clip(_finite(percussive_ratio, 0.5), 0.0, 1.0)),
         tempogram_clarity=_finite(clarity, 1.0),
     )
@@ -874,10 +936,12 @@ def classify_vibe(features: Features) -> tuple[str, dict[str, float]]:
     add a fixed bonus when a definition is clearly met:
 
     - release: RMS falls by at least 2.5% of its mean every second
-    - peak: RMS >= 0.13, onset strength >= 1.1, centroid >= 1600 Hz
+    - peak: RMS >= 0.13, onset strength >= 1.1, centroid >= 1600 Hz, and dynamic
+      range >= 12 dB. A loud but flat wall is not a peak.
     - chill: RMS <= 0.04 and fewer than 1.5 percussive onsets per second
-    - hypnotic: regularity >= 0.50, RMS std <= 0.015, RMS between 0.045 and 0.13,
-      and major lean below 0.62 (a clear major chord is warm, not a drone)
+    - hypnotic: either a quiet steady loop (regularity >= 0.50, RMS std <= 0.015,
+      RMS between 0.045 and 0.13, major lean below 0.62) or a loud flat wall
+      (dynamic range <= 9 dB, slope near zero, flatness <= 0.015, regularity >= 0.50)
     - dark: noisy/dull (centroid <= 1600 Hz, flatness >= 0.015, major lean < 0.62,
       RMS >= 0.04, harmonic ratio < 0.85), or brooding and inharmonic
       (centroid <= 1200 Hz, flatness >= 0.02, major lean < 0.50, RMS >= 0.025,
@@ -885,8 +949,10 @@ def classify_vibe(features: Features) -> tuple[str, dict[str, float]]:
       (centroid <= 600 Hz, major lean < 0.25, minor lean < 0.30, RMS >= 0.03,
       harmonic ratio >= 0.55, onset density <= 1.2 /s). That last case also
       takes 0.80 off chill, so a dissonant sub does not read as a soft pad.
-    - warm: harmonic ratio >= 0.55, major lean >= 0.60, centroid 250..3200 Hz,
-      flatness <= 0.04, RMS >= 0.04
+    - warm: a clear major chord (harmonic ratio >= 0.55, major lean >= 0.60,
+      centroid 250..3200 Hz, flatness <= 0.04, RMS >= 0.04), or an open harmonic
+      color that is neither major nor minor (both leans below 0.25) with a bright
+      centroid and real dynamic range. Dub chords often miss the major profile.
     """
 
     scaled = _scale(features)
@@ -939,8 +1005,22 @@ def classify_vibe(features: Features) -> tuple[str, dict[str, float]]:
     }
     if features.rel_slope <= -0.025:
         scores["release"] += 1.40
-    if features.rms_mean >= 0.13 and features.onset_mean >= 1.1 and features.centroid >= 1600.0:
+    if (
+        features.rms_mean >= 0.13
+        and features.onset_mean >= 1.1
+        and features.centroid >= 1600.0
+        and features.dynamic_range_db >= 12.0
+    ):
         scores["peak"] += 1.00
+    if (
+        features.dynamic_range_db <= 9.0
+        and abs(features.rel_slope) <= 0.008
+        and features.beat_regularity >= 0.50
+        and features.flatness <= 0.015
+        and features.rms_mean >= 0.12
+    ):
+        scores["hypnotic"] += 2.40
+        scores["peak"] -= 1.80
     if features.rms_mean <= 0.04 and features.onset_density <= 1.5:
         scores["chill"] += 1.10
     if (
@@ -984,78 +1064,162 @@ def classify_vibe(features: Features) -> tuple[str, dict[str, float]]:
         and features.rms_mean >= 0.04
     ):
         scores["warm"] += 1.25
+    if (
+        features.harmonic_ratio >= 0.72
+        and features.majorness < 0.25
+        and features.minorness < 0.25
+        and features.flatness <= 0.04
+        and features.centroid >= 1600.0
+        and features.dynamic_range_db >= 12.0
+        and features.onset_density >= 2.0
+    ):
+        scores["warm"] += 2.90
+        scores["peak"] -= 0.90
     return _choose(scores, VIBE_TIEBREAK), scores
 
 
 def classify_rhythm(features: Features) -> tuple[str, dict[str, float]]:
     """Pick exactly one rhythm. Highest score wins; ties follow RHYTHM_TIEBREAK.
 
+    The six labels are patterns, not genres. A clear 4/4 with defined kick peaks
+    and a kick-locked bass stays driving. Once the sub is most of the spectrum
+    and it keeps rolling, the label is rolling. Broken and percussive are split
+    by band: amen-style crack lives above 2 kHz, tropical drum body lives between
+    200 Hz and 2 kHz.
+
     Gates:
 
-    - driving: regularity >= 0.55, onset crest >= 2.0, syncopation <= 0.45,
-      swing < 0.40, onset density <= 5.5 /s, sub continuity < 0.80.
-      Crest is multiplied by regularity, so a loud but irregular kick is not driving.
-    - rolling: sub-bass ratio >= 0.35, sub continuity >= 0.50, harmonic ratio >= 0.45
-      (a sustained body, not only clicks), regularity >= 0.35, swing < 0.40
-    - bouncy: swing index >= 0.45. Clear swing also pulls points off driving.
-    - broken: regularity <= 0.55, inter-onset entropy >= 0.55, swing < 0.45.
-      The bonus is large enough to beat a sub-heavy kick pattern that is not actually rolling.
-    - minimal: onset density <= 1.1 per second
-    - percussive: onset density >= 5 per second and normalized HF flux >= 0.45
+    - driving: regularity >= 0.55, onset crest >= 2.2 (defined peaks), swing < 0.35,
+      syncopation <= 0.45, onset density 1.0..5.5 /s, sub-bass ratio from 0.10 up to
+      0.40, and sub continuity below 0.82. A sub that keeps rolling is not a kick
+      locked to the grid. Crest is multiplied by regularity.
+    - rolling: sub-bass ratio >= 0.18, sub continuity >= 0.82 (the sub rolls under
+      the drums), regularity >= 0.60, swing < 0.40. Real mixes rarely put 40% of
+      the spectrum in the sub; continuity is the roll. Skipped when bouncy or
+      broken already matched.
+    - bouncy: sub-bass ratio >= 0.12, regularity >= 0.35, and either a clear swing
+      (index >= 0.40) or a hat-diluted swing (index >= 0.24) on a loose grid
+      (regularity <= 0.63, at least 4 onsets per second). Pulls points off
+      driving and rolling.
+    - broken: either amen-style (crest >= 2.0, regularity <= 0.62, inter-onset
+      entropy >= 0.45, 2–8 kHz share at least the 200–2000 Hz share) or a tight
+      repeating high-band cell (high band leads, crest >= 3.95, regularity >= 0.72,
+      inter-onset entropy between 0.18 and 0.34, swing between 0.15 and 0.40).
+      A pure metronome click is not that cell. Pulls points off driving.
+    - minimal: onset density <= 1.6 /s and onset crest >= 2.0 (few hits, each one clear).
+    - percussive: mid share above the high share, onset density >= 3.0 /s,
+      percussive ratio >= 0.35. Skipped when the broken gate matched.
     """
 
     scaled = _scale(features)
     scores = {
         "driving": (
-            1.70 * scaled.regular
-            + 0.80 * scaled.crest * scaled.regular
-            + 0.80 * (1.0 - scaled.sync)
-            + 0.35 * scaled.onset
-            + 0.45 * (1.0 - scaled.ioi_ent)
+            1.80 * scaled.regular
+            + 1.10 * scaled.crest * scaled.regular
+            + 0.70 * scaled.sub
+            + 0.60 * (1.0 - scaled.sync)
+            + 0.40 * (1.0 - scaled.swing)
+            + 0.35 * (1.0 - scaled.ioi_ent)
         ),
         "rolling": (
-            1.50 * scaled.sub
-            + 1.20 * scaled.sub_cont
-            + 0.80 * scaled.regular
-            + 0.70 * (1.0 - scaled.crest)
-            + 0.40 * (1.0 - scaled.hf)
+            1.70 * scaled.sub
+            + 1.50 * scaled.sub_cont
+            + 0.60 * scaled.regular
+            + 0.50 * (1.0 - scaled.crest)
+            + 0.30 * scaled.mid
         ),
-        "bouncy": (1.80 * scaled.swing + 0.90 * scaled.sync + 0.40 * scaled.regular),
-        "broken": (1.40 * scaled.ioi_ent + 1.20 * (1.0 - scaled.regular) + 0.70 * scaled.sync),
-        "minimal": (1.70 * (1.0 - scaled.density) + 0.80 * (1.0 - scaled.onset) + 0.40 * (1.0 - scaled.hf)),
+        "bouncy": (
+            1.90 * scaled.swing
+            + 0.90 * scaled.sync
+            + 0.80 * scaled.sub * (1.0 - 0.65 * scaled.sub_cont)
+            + 0.60 * scaled.regular
+        ),
+        "broken": (
+            1.40 * scaled.high_share * scaled.crest
+            + 1.10 * scaled.ioi_ent
+            + (0.90 * (1.0 - scaled.regular) + 0.50 * scaled.sync) * _unit(features.onset_density, 1.8, 5.0)
+        ),
+        "minimal": (
+            1.50 * (1.0 - scaled.density)
+            + 1.20 * scaled.crest
+            + 0.40 * (1.0 - scaled.onset)
+        ),
         "percussive": (
-            1.40 * scaled.density
-            + 1.30 * scaled.hf
-            + 1.00 * scaled.percussive
-            + 0.40 * scaled.onset
+            1.70 * scaled.mid
+            + 1.10 * scaled.density
+            + 0.80 * scaled.percussive
+            + 0.50 * (1.0 - scaled.high_share)
         ),
     }
-    if (
+    driving_gate = (
         features.beat_regularity >= 0.55
-        and features.onset_crest >= 2.0
+        and features.onset_crest >= 2.2
+        and features.swing < 0.35
         and features.syncopation <= 0.45
-        and features.swing < 0.40
-        and features.onset_density <= 5.5
-        and features.sub_continuity < 0.80
-    ):
-        scores["driving"] += 0.85
-    if (
-        features.sub_ratio >= 0.35
-        and features.sub_continuity >= 0.50
-        and features.harmonic_ratio >= 0.45
+        and 1.0 <= features.onset_density <= 5.5
+        and 0.10 <= features.sub_ratio < 0.40
+        and features.sub_continuity < 0.82
+    )
+    bouncy_gate = (
+        features.sub_ratio >= 0.12
         and features.beat_regularity >= 0.35
+        and (
+            features.swing >= 0.40
+            or (
+                features.swing >= 0.24
+                and features.beat_regularity <= 0.63
+                and features.onset_density >= 4.0
+            )
+        )
+    )
+    broken_loose = (
+        features.onset_crest >= 2.0
+        and features.beat_regularity <= 0.62
+        and features.ioi_entropy >= 0.45
+        and features.high_ratio >= features.mid_ratio
+        and features.high_ratio >= 0.08
+    )
+    broken_cell = (
+        features.high_ratio >= features.mid_ratio
+        and features.onset_crest >= 3.95
+        and features.beat_regularity >= 0.72
+        and 0.18 <= features.ioi_entropy <= 0.34
+        and 0.15 <= features.swing < 0.40
+    )
+    broken_gate = broken_loose or broken_cell
+    rolling_gate = (
+        features.sub_ratio >= 0.18
+        and features.sub_continuity >= 0.82
+        and features.beat_regularity >= 0.60
         and features.swing < 0.40
-    ):
-        scores["rolling"] += 1.60
-    if features.swing >= 0.45:
-        scores["bouncy"] += 2.40
+        and not driving_gate
+        and not bouncy_gate
+        and not broken_gate
+    )
+    minimal_gate = features.onset_density <= 1.6 and features.onset_crest >= 2.0
+    percussive_gate = (
+        features.mid_ratio > features.high_ratio
+        and features.onset_density >= 3.0
+        and features.percussive_ratio >= 0.35
+        and not broken_gate
+    )
+    if driving_gate:
+        scores["driving"] += 1.15
+    if rolling_gate:
+        scores["rolling"] += 2.20
+    if bouncy_gate:
+        scores["bouncy"] += 2.20
         scores["driving"] -= 1.20
-    if features.beat_regularity <= 0.55 and features.ioi_entropy >= 0.55 and features.swing < 0.45:
-        scores["broken"] += 1.55
-    if features.onset_density <= 1.1:
-        scores["minimal"] += 1.10
-    if features.onset_density >= 5.0 and scaled.hf >= 0.45:
-        scores["percussive"] += 1.35
+        scores["rolling"] -= 0.80
+    if broken_gate:
+        scores["broken"] += 2.30
+        scores["driving"] -= 1.00
+        scores["rolling"] -= 0.80
+        scores["percussive"] -= 0.60
+    if minimal_gate:
+        scores["minimal"] += 1.40
+    if percussive_gate:
+        scores["percussive"] += 1.50
     return _choose(scores, RHYTHM_TIEBREAK), scores
 
 
@@ -1080,6 +1244,8 @@ def describe_features(
         f"minor {features.minorness:.2f}\n"
         f"Onsets {features.onset_density:.2f}/s   crest {features.onset_crest:.2f}   "
         f"sub-bass {features.sub_ratio:.2f}   sub continuity {features.sub_continuity:.2f}\n"
+        f"Mid band {features.mid_ratio:.2f}   high band {features.high_ratio:.2f}   "
+        f"percussive ratio {features.percussive_ratio:.2f}\n"
         f"Regularity {features.beat_regularity:.2f}   syncopation {features.syncopation:.2f}   "
         f"swing {features.swing:.2f}   IOI entropy {features.ioi_entropy:.2f}   "
         f"HF flux {features.hf_transient:.4f}\n"
@@ -1456,6 +1622,25 @@ def _sub_bass(magnitudes: np.ndarray, freqs: np.ndarray) -> tuple[float, float]:
     return sub_energy / total_energy, continuity
 
 
+def _band_shares(magnitudes: np.ndarray, freqs: np.ndarray) -> tuple[float, float]:
+    """Mid-body and snare-crack shares of the spectrum from 20 Hz up.
+
+    Mid is 200–2000 Hz (hand drums, wood, funk percussion). High is 2–8 kHz
+    (amen snare crack and hats that step off a 4/4). Both are fractions of the
+    energy at 20 Hz and above, so they can be compared with each other.
+    """
+
+    above = freqs >= 20.0
+    mid = (freqs >= 200.0) & (freqs < 2000.0)
+    high = (freqs >= 2000.0) & (freqs <= 8000.0)
+    if not np.any(above):
+        return 0.0, 0.0
+    total = float(np.sum(magnitudes[above])) + 1e-9
+    mid_ratio = float(np.sum(magnitudes[mid])) / total if np.any(mid) else 0.0
+    high_ratio = float(np.sum(magnitudes[high])) / total if np.any(high) else 0.0
+    return mid_ratio, high_ratio
+
+
 def _high_frequency_flux(magnitudes: np.ndarray, freqs: np.ndarray) -> float:
     high = freqs >= 5000.0
     if not np.any(high) or magnitudes.shape[1] < 2:
@@ -1543,11 +1728,14 @@ def _fold_bpm(bpm: float, autocorr: np.ndarray, sample_rate: int) -> float:
         return max(bpm, 0.0)
     best = bpm
     best_score = _autocorr_at_bpm(autocorr, bpm, sample_rate)
-    for candidate in (bpm * 2.0, bpm / 2.0):
-        if not 75.0 <= candidate <= 180.0:
+    for factor in (2.0, 0.5, 1.5, 2.0 / 3.0):
+        candidate = bpm * factor
+        if not 90.0 <= candidate <= 180.0:
             continue
         score = _autocorr_at_bpm(autocorr, candidate, sample_rate)
-        if score > best_score + 0.05:
+        # 3/2 catches a tracker that locked to a dotted kick (92 heard as 138).
+        margin = 0.02 if factor in (1.5, 2.0 / 3.0) else 0.05
+        if score > best_score + margin:
             best_score = score
             best = candidate
     return best
@@ -1642,6 +1830,8 @@ def _scale(features: Features) -> Scaled:
         swing=float(np.clip(features.swing, 0.0, 1.0)),
         ioi_ent=float(np.clip(features.ioi_entropy, 0.0, 1.0)),
         hf=_unit(hf_log, HF_LOG_LO, HF_LOG_HI),
+        mid=_unit(features.mid_ratio, MID_LO, MID_HI),
+        high_share=_unit(features.high_ratio, HIGH_SHARE_LO, HIGH_SHARE_HI),
         percussive=_unit(features.percussive_ratio, PERC_LO, PERC_HI),
     )
 
@@ -1912,6 +2102,26 @@ def _format_bpm(bpm: float | None) -> str:
     if bpm is None or not math.isfinite(bpm) or bpm <= 0:
         return ""
     return f"{bpm:.1f}"
+
+
+def format_track_report(results: list[TrackResult]) -> str:
+    """One result per track, shown when a run finishes."""
+
+    if not results:
+        return "No tracks were analyzed."
+    lines = []
+    for result in results:
+        bpm = _format_bpm(result.bpm) or "—"
+        vibe = result.vibe or "—"
+        rhythm = result.rhythm or "—"
+        was = ""
+        if result.existing_vibe or result.existing_rhythm:
+            was = f"   was {result.existing_vibe or '—'} / {result.existing_rhythm or '—'}"
+        line = f"{result.track}\n  {bpm}   {vibe} / {rhythm}{was}   {result.status}"
+        if result.status == STATUS_ERROR and result.message:
+            line += f"\n  {result.message}"
+        lines.append(line)
+    return "\n".join(lines)
 
 
 def _format_table(results: list[TrackResult]) -> str:

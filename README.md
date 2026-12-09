@@ -32,17 +32,15 @@ ffmpeg -version
 python auto_tagger.py
 ```
 
-The window is where you set the run up:
+The window always analyzes every track, including ones that already have Comment and Grouping. Nothing is written during that pass.
 
-- **Preview only** is on by default. The first pass analyzes the folder, fills the table, and writes `tag_preview.csv`. It does not change audio files.
-- **Overwrite existing tags** replaces Comment and Grouping on tracks that already have both filled in. Leave it off to skip those files.
 - **Workers** is how many tracks are analyzed at once. The default is 2. Each worker loads the audio libraries, and more than a couple at once can exhaust the Windows paging file. The run never starts more than 4.
+- **Analyze** predicts a vibe and a rhythm for every file. The **Was** column shows the labels already in the file.
+- Each row has **Write** or **Rewrite**. That button asks before changing that one file. Rewrite is for a track that already has a Comment or Grouping. The list colors vibe and rhythm from cool (chill, minimal) to hot (peak, percussive).
 
-Drop a music folder onto the dashed area. The scan includes subfolders, then the run starts with the options that are already ticked. You can also paste a path or use **Browse**, then press **Preview** or **Write tags**.
+Drop a music folder onto the dashed area. The scan includes subfolders, then analysis starts. You can also paste a path or use **Browse**, then press **Analyze**.
 
-Click a row to see the BPM, the score for every label, and the measurements behind the choice. **Cancel** finishes the tracks already in progress and does not start new ones. **Labels** lists the vocabulary. **Open CSV** appears after a preview.
-
-Untick **Preview only** and run again to write the tags.
+The list and the panel under it show one result per track. Click a row for the scores and the measurements, grouped into energy, tone, and groove. **Cancel** finishes the tracks already in progress. **Labels** lists the vocabulary. **Open CSV** appears after an analysis.
 
 ## Command line
 
@@ -83,12 +81,12 @@ Rhythm is written to Grouping and Comment 2 (`TIT1` plus `TXXX:COMMENT2` and `TX
 
 | Label | Meaning |
 | --- | --- |
-| `driving` | Steady 4/4 kick energy, strong onsets on the grid |
-| `rolling` | Sub-heavy looping groove, smooth low end |
-| `bouncy` | Swing and off-beat movement |
-| `broken` | Irregular kicks, breakbeat, electro, UKG |
-| `minimal` | Sparse, stripped-back percussion |
-| `percussive` | Dense drums, polyrhythm, bright transient activity |
+| `driving` | Clear regular 4/4, defined kick peaks, kicks and bass on the grid |
+| `rolling` | Garage-like groove with a heavy sub rolling under the drums |
+| `bouncy` | Swung, funky, off-beat; the bass moves a lot but the pattern repeats |
+| `broken` | Amen-style peaks that step off the 4/4, energy in the high band (2–8 kHz) |
+| `minimal` | Sparse, and each element is a well defined hit |
+| `percussive` | Tribal, jungle-color, Brazilian funk: tropical timbre in the mid band (200 Hz–2 kHz) |
 
 ## How a track is classified
 
@@ -99,17 +97,17 @@ Each file is read as mono at 22050 Hz. The sample is 60 seconds starting at 35% 
 The gates that add a bonus on top of the base score:
 
 - **release** — loudness falls by at least 2.5% of its mean every second inside the slice
-- **peak** — RMS at least 0.13, onset strength at least 1.1, spectral centroid at least 1600 Hz
+- **peak** — RMS at least 0.13, onset strength at least 1.1, spectral centroid at least 1600 Hz, and dynamic range at least 12 dB. A loud flat wall is not a peak.
 - **chill** — RMS at most 0.04 and fewer than 1.5 percussive onsets per second
-- **warm** — harmonic ratio at least 0.55, major lean at least 0.60, centroid between 250 and 3200 Hz, flatness at most 0.04, RMS at least 0.04
-- **hypnotic** — beat regularity at least 0.50, very steady level, mid volume, and not a clear major chord
+- **warm** — a clear major chord (harmonic ratio at least 0.55, major lean at least 0.60), or an open chord color that matches neither major nor minor (both leans under 0.25) with a bright centroid and real dynamic range
+- **hypnotic** — a quiet steady loop, or a loud wall whose dynamic range stays under 9 dB with almost no slope and very low flatness
 - **dark** — dull and noisy, or low and atonal with no drum pattern
-- **driving** — regular grid, punchy onsets, little swing, not a hat roll, and not a continuous sub
-- **rolling** — strong continuous sub-bass and a harmonic body under the groove
-- **bouncy** — long/short hit pairs alternating near a 1.4:1 to 2.4:1 ratio (swing index at least 0.45)
-- **broken** — regularity at most 0.55 and irregular gaps between hits
-- **minimal** — at most 1.1 percussive onsets per second
-- **percussive** — at least 5 onsets per second and strong energy above 5 kHz
+- **driving** — regularity at least 0.55, onset crest at least 2.2, swing under 0.35, onsets between 1 and 5.5 per second, sub-bass ratio from 0.10 up to 0.40, and sub continuity under 0.82. A sub that keeps rolling is not this label.
+- **rolling** — sub-bass ratio at least 0.18 and sub continuity at least 0.82, regularity at least 0.60, swing under 0.40. Continuity is the roll; a real mix rarely puts 40% of its energy in the sub.
+- **bouncy** — sub-bass ratio at least 0.12 and regularity at least 0.35, plus either a clear swing (index at least 0.40) or a smaller swing (at least 0.24) on a loose grid (regularity at most 0.63, at least 4 onsets per second).
+- **broken** — either uneven high-band peaks that leave the grid, or a tight repeating high-band cell (high band leads the mid band, crest at least 3.95, regularity at least 0.72, gaps slightly uneven rather than a pure metronome).
+- **minimal** — at most 1.6 onsets per second and onset crest at least 2.0, so the hits are few and each one is clear.
+- **percussive** — mid-band share above the high-band share, at least 3 onsets per second, percussive ratio at least 0.35. Not used when the broken gate already matched.
 
 The weights and the rest of the gates are next to `classify_vibe` and `classify_rhythm` in `auto_tagger.py`. The same file always gets the same labels.
 
@@ -117,7 +115,7 @@ The weights and the rest of the gates are next to `classify_vibe` and `classify_
 
 ## What gets skipped
 
-A file is left alone when Comment is already filled in **and** Grouping or Comment 2 is already filled in. Those existing words do not have to be from this vocabulary. Pass `--overwrite`, or tick **Overwrite existing tags**, to replace them.
+Every file is analyzed, including ones that already have Comment and Grouping. On the command line, those files are not written unless you pass `--overwrite`. In the window, writing is a separate step: after the results are on screen, confirm the replacement. Existing words do not have to be from this vocabulary.
 
 When a file is tagged, the main Comment is replaced with the vibe. Other comment frames that have their own description are kept. Artwork, BPM, key, title, and artist are left as they are. ID3 tags are saved as **v2.3** with UTF-16 text, which is the version Traktor Pro 4 reads for `COMM` and `TIT1`.
 
