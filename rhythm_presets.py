@@ -18,8 +18,8 @@ PRESET_PATH = Path(__file__).with_name("rhythm_presets.json")
 RHYTHM_SPECS: dict[str, dict] = {
     "driving": {
         "blurb": (
-            "A clear 4/4. The hits lock to a grid, the kicks have defined peaks, "
-            "and the bass sits on the kick instead of rolling under it."
+            "A clear 4/4. The kicks have defined peaks and the bass sits on the bar, "
+            "not in the holes and not as a sub that keeps rolling."
         ),
         "match": "all",
         "bonus": {"lo": 0.0, "hi": 4.0, "default": 1.15, "digits": 2, "help": "Points added when every condition below is true."},
@@ -34,12 +34,13 @@ RHYTHM_SPECS: dict[str, dict] = {
             {"key": "sub_min", "group": "Kick bass", "feature": "sub_ratio", "op": ">=", "label": "Bass present", "help": "Share of the spectrum in 20–120 Hz. Driving still has bass, locked to the kick.", "lo": 0.0, "hi": 1.0, "default": 0.10, "digits": 2},
             {"key": "sub_max", "group": "Kick bass", "feature": "sub_ratio", "op": "<", "label": "Bass ceiling", "help": "Above this the sub is the groove itself, which is rolling rather than driving.", "lo": 0.0, "hi": 1.0, "default": 0.40, "digits": 2},
             {"key": "continuity_max", "group": "Kick bass", "feature": "sub_continuity", "op": "<", "label": "Roll ceiling", "help": "How steadily the sub holds from one moment to the next. A rolling sub stays above this.", "lo": 0.0, "hi": 1.0, "default": 0.82, "digits": 2},
+            {"key": "offbeat_max", "group": "Kick bass", "feature": "bass_offbeat", "op": "<=", "label": "Off-bar ceiling", "help": "How much of the 20–200 Hz energy sits between the beats. Driving keeps the bass on the bar.", "lo": 0.0, "hi": 1.0, "default": 0.58, "digits": 2},
         ],
     },
     "rolling": {
         "blurb": (
-            "A heavy sub rolling under the drums. The bass is continuous, not only a kick thump. "
-            "Driving, bouncy, and broken take priority when they also match."
+            "A heavy sub that keeps rolling, with the low end off the bar. "
+            "That is the split from a kick-locked driving bass. Driving, bouncy, and broken take priority when they also match."
         ),
         "match": "all",
         "bonus": {"lo": 0.0, "hi": 4.0, "default": 2.20, "digits": 2, "help": "Points added when the sub is rolling and no stronger pattern already matched."},
@@ -49,12 +50,13 @@ RHYTHM_SPECS: dict[str, dict] = {
             {"key": "continuity_min", "group": "Rolling sub", "feature": "sub_continuity", "op": ">=", "label": "Sub keeps rolling", "help": "1 means the low end never lets go. This is the roll, more than the raw amount of bass.", "lo": 0.0, "hi": 1.0, "default": 0.82, "digits": 2},
             {"key": "regularity_min", "group": "Rolling sub", "feature": "beat_regularity", "op": ">=", "label": "Still a groove", "help": "The drums above the sub still repeat. Below this it is not a rolling groove.", "lo": 0.0, "hi": 1.0, "default": 0.60, "digits": 2},
             {"key": "swing_max", "group": "Rolling sub", "feature": "swing", "op": "<", "label": "Swing ceiling", "help": "A clearly swung bass is bouncy, not this roll.", "lo": 0.0, "hi": 1.0, "default": 0.40, "digits": 2},
+            {"key": "offbeat_min", "group": "Rolling sub", "feature": "bass_offbeat", "op": ">=", "label": "Off the bar", "help": "The low end sits between the beats. A kick with the bass locked on the bar is driving.", "lo": 0.0, "hi": 1.0, "default": 0.46, "digits": 2},
         ],
     },
     "bouncy": {
         "blurb": (
-            "Swung, funky, off the straight grid, with the bass still repeating. "
-            "Either the swing is obvious, or a hat bed hides a smaller swing on a loose grid."
+            "The low band jumps off the bar and then repeats, as in a trance two-note bass. "
+            "A hat-bed swing still counts. Driving is the same grid with the bass on the kick."
         ),
         "match": "any",
         "bonus": {"lo": 0.0, "hi": 4.0, "default": 2.20, "digits": 2, "help": "Points added when either swing path matches."},
@@ -66,6 +68,10 @@ RHYTHM_SPECS: dict[str, dict] = {
             {"key": "clear_sub_min", "group": "Clear swing", "feature": "sub_ratio", "op": ">=", "label": "Bass present", "help": "The bass is part of the bounce, not only the hats.", "lo": 0.0, "hi": 1.0, "default": 0.12, "digits": 2},
             {"key": "clear_regularity_min", "group": "Clear swing", "feature": "beat_regularity", "op": ">=", "label": "Still repeats", "help": "The pattern loops. Below this the swing falls apart.", "lo": 0.0, "hi": 1.0, "default": 0.35, "digits": 2},
             {"key": "clear_swing_min", "group": "Clear swing", "feature": "swing", "op": ">=", "label": "Swing amount", "help": "Long-short pairs in the hits. 0.40 is an obvious swing.", "lo": 0.0, "hi": 1.0, "default": 0.40, "digits": 2},
+            {"key": "off_sub_min", "group": "Off-bar bass", "feature": "sub_ratio", "op": ">=", "label": "Bass present", "help": "The jump is in the low band, not only the hats.", "lo": 0.0, "hi": 1.0, "default": 0.12, "digits": 2},
+            {"key": "off_regularity_min", "group": "Off-bar bass", "feature": "beat_regularity", "op": ">=", "label": "Line repeats", "help": "A trance bass keeps the same jump. Below this the pattern falls apart.", "lo": 0.0, "hi": 1.0, "default": 0.40, "digits": 2},
+            {"key": "off_offbeat_min", "group": "Off-bar bass", "feature": "bass_offbeat", "op": ">=", "label": "Off the bar", "help": "Share of 20–200 Hz energy between the beats. This is the hole the bass jumps into.", "lo": 0.0, "hi": 1.0, "default": 0.55, "digits": 2},
+            {"key": "off_continuity_max", "group": "Off-bar bass", "feature": "sub_continuity", "op": "<", "label": "Not a held sub", "help": "A sub that never lets go is rolling. Bounce is a jump, then a gap.", "lo": 0.0, "hi": 1.0, "default": 0.88, "digits": 2},
             {"key": "soft_sub_min", "group": "Swing under hats", "feature": "sub_ratio", "op": ">=", "label": "Bass present", "help": "Same bass requirement for the smaller swing.", "lo": 0.0, "hi": 1.0, "default": 0.12, "digits": 2},
             {"key": "soft_regularity_min", "group": "Swing under hats", "feature": "beat_regularity", "op": ">=", "label": "Still repeats", "help": "Even a loose funky grid still loops.", "lo": 0.0, "hi": 1.0, "default": 0.35, "digits": 2},
             {"key": "soft_swing_min", "group": "Swing under hats", "feature": "swing", "op": ">=", "label": "Smallest swing", "help": "Hats dilute the swing index. This is the lower swing that still counts when the grid is loose.", "lo": 0.0, "hi": 1.0, "default": 0.24, "digits": 2},
@@ -145,6 +151,7 @@ _POLES = {
     "onset_density": ("sparse", "busy"),
     "sub_ratio": ("dry", "heavy"),
     "sub_continuity": ("pulsed", "held"),
+    "bass_offbeat": ("on-bar", "off-bar"),
     "ioi_entropy": ("clocked", "jagged"),
     "high_ratio": ("dim", "bright"),
     "percussive_ratio": ("tonal", "struck"),

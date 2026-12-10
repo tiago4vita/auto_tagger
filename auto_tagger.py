@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Classify DJ tracks into one Vibe and one Rhythm, then store both in file tags.
+"""Classify DJ tracks into a Vibe and a Rhythm, then store both in file tags.
 
 Vibe is written to the Comment field. Rhythm is written to Grouping and to a
 Comment 2 frame, which is what Traktor Pro 4 can show in the browser.
@@ -74,9 +74,10 @@ __all__ = [
 # Extensions the scanner picks up. ".aif" is the other common AIFF suffix.
 AUDIO_EXTENSIONS = {".mp3", ".flac", ".wav", ".aiff", ".aif", ".m4a"}
 
-# Controlled vocabulary. Labels are stored exactly like this.
+# Controlled vocabulary. A field may also be "warm/peak" when the runner-up is within 10%.
 VIBES = ("warm", "chill", "hypnotic", "dark", "peak", "release")
 RHYTHMS = ("driving", "rolling", "bouncy", "broken", "minimal", "percussive")
+LABEL_CLOSE = 0.10
 
 # Exact score ties resolve toward the earlier label in these lists.
 VIBE_TIEBREAK = ("peak", "dark", "warm", "hypnotic", "release", "chill")
@@ -197,6 +198,9 @@ class Features:
     spec_13: float
     spec_14: float
     spec_15: float
+    phrase_volatility: float
+    pitch_volatility: float
+    bass_offbeat: float
 
 
 @dataclass
@@ -387,7 +391,7 @@ def apply_predictions(results: list[TrackResult]) -> int:
     for result in results:
         if result.status == STATUS_ERROR or not result.vibe or not result.rhythm:
             continue
-        if result.vibe not in VIBES or result.rhythm not in RHYTHMS:
+        if not _known_field(result.vibe, VIBES) or not _known_field(result.rhythm, RHYTHMS):
             continue
         try:
             write_tags(Path(result.path), result.vibe, result.rhythm)
@@ -879,9 +883,12 @@ def extract_features(samples: np.ndarray, sample_rate: int) -> Features:
     low, high = np.percentile(rms, [5, 95])
     dynamic_range_db = float(20.0 * math.log10((high + 1e-9) / (low + 1e-9)))
 
-    centroid = _feature_mean(
+    centroid_frames = np.squeeze(
         librosa.feature.spectral_centroid(y=y, sr=sample_rate, hop_length=HOP_LENGTH)
     )
+    centroid_frames = np.atleast_1d(np.asarray(centroid_frames, dtype=np.float64))
+    centroid = float(np.mean(centroid_frames)) if centroid_frames.size else 0.0
+    phrase_volatility, pitch_volatility = _phrase_volatility(rms, centroid_frames)
     bandwidth = _feature_mean(
         librosa.feature.spectral_bandwidth(y=y, sr=sample_rate, hop_length=HOP_LENGTH)
     )
@@ -916,7 +923,9 @@ def extract_features(samples: np.ndarray, sample_rate: int) -> Features:
     spectrum = _spectrum_shares(magnitudes, freqs)
     hf_transient = _high_frequency_flux(magnitudes, freqs)
 
-    bpm, beat_regularity, syncopation, clarity = _groove(onset_env, sample_rate, librosa)
+    bpm, beat_regularity, syncopation, clarity, beats = _groove(onset_env, sample_rate, librosa)
+    bass_env = _low_band_envelope(magnitudes, freqs)
+    bass_offbeat = _syncopation(bass_env, beats)
     intervals = np.diff(np.asarray(onset_times, dtype=np.float64))
     swing = _swing_index(intervals)
     ioi_entropy = _interval_entropy(intervals)
@@ -958,11 +967,20 @@ def extract_features(samples: np.ndarray, sample_rate: int) -> Features:
         percussive_ratio=float(np.clip(_finite(percussive_ratio, 0.5), 0.0, 1.0)),
         tempogram_clarity=_finite(clarity, 1.0),
         **{f"spec_{index:02d}": _finite(spectrum[index]) for index in range(SPECTRUM_BANDS)},
+        phrase_volatility=float(np.clip(_finite(phrase_volatility), 0.0, 2.0)),
+        pitch_volatility=float(np.clip(_finite(pitch_volatility), 0.0, 2.0)),
+        bass_offbeat=float(np.clip(_finite(bass_offbeat, 0.5), 0.0, 1.0)),
     )
 
 
 def classify_vibe(features: Features) -> tuple[str, dict[str, float]]:
-    """Pick exactly one vibe. Highest score wins; ties follow VIBE_TIEBREAK.
+    """Pick the vibe, or two of them when the runner-up is within 10%.
+
+    Vibe is the emotion. Harmony splits warm from dark at the same loudness.
+    Phrase volatility splits warm (even) from peak (a drop). A falling contour
+    with medium phrase movement is release. A strict loop whose pitch still
+    moves is hypnotic. Low tension with little phrase movement is chill, even
+    when the minute is full of parts.
 
     Base scores are weighted sums of normalized features. The gates underneath
     add a fixed bonus when a definition is clearly met:
@@ -1051,8 +1069,8 @@ def classify_vibe(features: Features) -> tuple[str, dict[str, float]]:
         and features.flatness <= 0.015
         and features.rms_mean >= 0.12
     ):
-        scores["hypnotic"] += 2.40
-        scores["peak"] -= 1.80
+        scores["hypnotic"] += 1.20
+        scores["peak"] -= 1.20
     if features.rms_mean <= 0.04 and features.onset_density <= 1.5:
         scores["chill"] += 1.10
     if (
@@ -1107,13 +1125,29 @@ def classify_vibe(features: Features) -> tuple[str, dict[str, float]]:
     ):
         scores["warm"] += 2.90
         scores["peak"] -= 0.90
-    return _choose(scores, VIBE_TIEBREAK), scores
+    # Phrase movement is the emotion the loudness number cannot see.
+    if features.phrase_volatility <= 0.14 and features.harmonic_ratio >= 0.55 and features.rms_mean >= 0.06:
+        scores["warm"] += 1.35
+        scores["peak"] -= 0.80
+    if features.phrase_volatility <= 0.14 and features.rel_slope <= 0.008 and features.rms_mean <= 0.22:
+        scores["chill"] += 1.15
+    if (
+        features.beat_regularity >= 0.55
+        and features.pitch_volatility >= 0.10
+        and features.phrase_volatility >= 0.10
+    ):
+        scores["hypnotic"] += 1.50
+    if features.phrase_volatility >= 0.22 and features.rms_mean >= 0.10:
+        scores["peak"] += 1.40
+    if -0.04 <= features.rel_slope <= -0.008 and 0.10 <= features.phrase_volatility <= 0.32:
+        scores["release"] += 1.25
+    return _choose_field(scores, VIBE_TIEBREAK), scores
 
 
 def classify_rhythm(
     features: Features, presets: dict | None = None
 ) -> tuple[str, dict[str, float]]:
-    """Pick exactly one rhythm. Highest score wins; ties follow RHYTHM_TIEBREAK.
+    """Pick the rhythm, or two of them when the runner-up is within 10%.
 
     The six labels are patterns, not genres. Base scores stay fixed. The preset
     for each rhythm decides which measurements count as a match and how many
@@ -1130,6 +1164,7 @@ def classify_rhythm(
             + 0.60 * (1.0 - scaled.sync)
             + 0.40 * (1.0 - scaled.swing)
             + 0.35 * (1.0 - scaled.ioi_ent)
+            + 0.80 * (1.0 - _unit(features.bass_offbeat, 0.25, 0.70))
         ),
         "rolling": (
             1.70 * scaled.sub
@@ -1137,12 +1172,14 @@ def classify_rhythm(
             + 0.60 * scaled.regular
             + 0.50 * (1.0 - scaled.crest)
             + 0.30 * scaled.mid
+            + 0.90 * _unit(features.bass_offbeat, 0.35, 0.75)
         ),
         "bouncy": (
-            1.90 * scaled.swing
-            + 0.90 * scaled.sync
-            + 0.80 * scaled.sub * (1.0 - 0.65 * scaled.sub_cont)
-            + 0.60 * scaled.regular
+            1.40 * scaled.swing
+            + 0.70 * scaled.sync
+            + 1.30 * _unit(features.bass_offbeat, 0.35, 0.80)
+            + 0.70 * scaled.sub * (1.0 - 0.55 * scaled.sub_cont)
+            + 0.50 * scaled.regular
         ),
         "broken": (
             1.40 * scaled.high_share * scaled.crest
@@ -1173,7 +1210,7 @@ def classify_rhythm(
             target = key.removeprefix("pull_")
             if target in scores:
                 scores[target] -= float(amount)
-    return _choose(scores, RHYTHM_TIEBREAK), scores
+    return _choose_field(scores, RHYTHM_TIEBREAK), scores
 
 
 def describe_features(
@@ -1200,7 +1237,10 @@ def describe_features(
         f"Mid band {features.mid_ratio:.2f}   high band {features.high_ratio:.2f}   "
         f"percussive ratio {features.percussive_ratio:.2f}\n"
         f"Regularity {features.beat_regularity:.2f}   syncopation {features.syncopation:.2f}   "
-        f"swing {features.swing:.2f}   IOI entropy {features.ioi_entropy:.2f}   "
+        f"swing {features.swing:.2f}   off-bar bass {features.bass_offbeat:.2f}   "
+        f"IOI entropy {features.ioi_entropy:.2f}\n"
+        f"Phrase volatility {features.phrase_volatility:.2f}   "
+        f"pitch volatility {features.pitch_volatility:.2f}   "
         f"HF flux {features.hf_transient:.4f}\n"
         f"Vibe scores: {vibe_line}\n"
         f"Rhythm scores: {rhythm_line}\n"
@@ -1232,7 +1272,7 @@ def write_tags(path: Path, vibe: str, rhythm: str) -> None:
     UTF-16 is used for the text frames so the v2.3 file stays valid.
     """
 
-    if vibe not in VIBES or rhythm not in RHYTHMS:
+    if not _known_field(vibe, VIBES) or not _known_field(rhythm, RHYTHMS):
         raise RuntimeError(f"Refusing to write labels outside the vocabulary: {vibe}, {rhythm}")
     ext = path.suffix.lower()
     if ext == ".mp3":
@@ -1253,7 +1293,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="auto_tagger",
         description=(
-            "Analyze a music folder and write one Vibe (Comment) and one Rhythm "
+            "Analyze a music folder and write a Vibe (Comment) and a Rhythm "
             "(Grouping and Comment 2) for Traktor Pro 4. With no arguments, a window opens."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -1658,7 +1698,7 @@ def _groove(onset_env: np.ndarray, sample_rate: int, librosa_module) -> tuple[fl
     # Blend the beat-lag peak with how sharp the tempogram is.
     regularity = float(np.clip(0.70 * regularity + 0.30 * _unit(clarity, CLARITY_LO, CLARITY_HI), 0.0, 1.0))
     syncopation = _syncopation(onset_env, beats)
-    return bpm, regularity, syncopation, clarity
+    return bpm, regularity, syncopation, clarity, beats
 
 
 def _bpm_from_tempogram(onset_env: np.ndarray, sample_rate: int, librosa_module) -> tuple[float, float]:
@@ -1716,6 +1756,35 @@ def _autocorr_at_bpm(autocorr: np.ndarray, bpm: float, sample_rate: int) -> floa
         return 0.0
     peak = float(autocorr[lag] / autocorr[0])
     return float(np.clip(peak, 0.0, 1.0))
+
+
+def _low_band_envelope(magnitudes: np.ndarray, freqs: np.ndarray) -> np.ndarray:
+    """Frame energy from 20–200 Hz. This is the bass the off-bar test listens to."""
+
+    band = (freqs >= 20.0) & (freqs <= 200.0)
+    if not np.any(band):
+        return np.zeros(magnitudes.shape[1], dtype=np.float64)
+    return np.sum(magnitudes[band], axis=0).astype(np.float64)
+
+
+def _phrase_volatility(energy: np.ndarray, pitch: np.ndarray) -> tuple[float, float]:
+    """How much loudness and mid-band pitch move across eight phrases of the slice.
+
+    The value is the standard deviation of the phrase means divided by their
+    average. A flat minute is near 0. A drop or a moving acid line is higher.
+    """
+
+    def variation(series: np.ndarray) -> float:
+        series = np.atleast_1d(np.asarray(series, dtype=np.float64))
+        if series.size < 16:
+            return 0.0
+        means = np.array([float(np.mean(chunk)) for chunk in np.array_split(series, 8) if chunk.size])
+        center = float(np.mean(np.abs(means)))
+        if means.size < 4 or center <= 1e-9:
+            return 0.0
+        return float(np.std(means) / center)
+
+    return variation(energy), variation(pitch)
 
 
 def _syncopation(onset_env: np.ndarray, beats: np.ndarray) -> float:
@@ -1823,11 +1892,31 @@ def _bump(value: float, center: float, width: float) -> float:
     return float(math.exp(-0.5 * zed * zed))
 
 
-def _choose(scores: dict[str, float], tie_order: tuple[str, ...]) -> str:
+def _rank_labels(scores: dict[str, float], tie_order: tuple[str, ...]) -> list[str]:
     def sort_key(label: str) -> tuple[float, int]:
         return (round(scores[label], 6), -tie_order.index(label))
 
-    return max(tie_order, key=sort_key)
+    return sorted(tie_order, key=sort_key, reverse=True)
+
+
+def _choose(scores: dict[str, float], tie_order: tuple[str, ...]) -> str:
+    return _rank_labels(scores, tie_order)[0]
+
+
+def _choose_field(scores: dict[str, float], tie_order: tuple[str, ...]) -> str:
+    """Winner, plus the runner-up when it reaches 90% of the winner."""
+
+    ranked = _rank_labels(scores, tie_order)
+    first, second = ranked[0], ranked[1]
+    top = scores[first]
+    if top > 0 and scores[second] >= top * (1.0 - LABEL_CLOSE):
+        return f"{first}/{second}"
+    return first
+
+
+def _known_field(value: str, vocabulary: tuple[str, ...]) -> bool:
+    parts = [part.strip() for part in value.split("/") if part.strip()]
+    return 1 <= len(parts) <= 2 and len(set(parts)) == len(parts) and all(part in vocabulary for part in parts)
 
 
 def _finite(value: float, default: float = 0.0) -> float:

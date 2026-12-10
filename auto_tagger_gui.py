@@ -817,7 +817,7 @@ class AutoTaggerApp(tk.Frame):
             row,
             text=result.vibe or "—",
             bg=SURFACE,
-            fg=VIBE_COLOR.get(result.vibe or "", MUTED),
+            fg=_tone(VIBE_COLOR, result.vibe),
             width=12,
             anchor="w",
             font=(self.font_family, 10, "bold"),
@@ -827,7 +827,7 @@ class AutoTaggerApp(tk.Frame):
             row,
             text=result.rhythm or "—",
             bg=SURFACE,
-            fg=RHYTHM_COLOR.get(result.rhythm or "", MUTED),
+            fg=_tone(RHYTHM_COLOR, result.rhythm),
             width=12,
             anchor="w",
             font=(self.font_family, 10, "bold"),
@@ -868,8 +868,8 @@ class AutoTaggerApp(tk.Frame):
         labels = [child for child in frame.winfo_children() if isinstance(child, tk.Label)]
         if len(labels) >= 5:
             labels[1].configure(text=f"{result.bpm:.1f}" if result.bpm else "—")
-            labels[2].configure(text=result.vibe or "—", fg=VIBE_COLOR.get(result.vibe or "", MUTED))
-            labels[3].configure(text=result.rhythm or "—", fg=RHYTHM_COLOR.get(result.rhythm or "", MUTED))
+            labels[2].configure(text=result.vibe or "—", fg=_tone(VIBE_COLOR, result.vibe))
+            labels[3].configure(text=result.rhythm or "—", fg=_tone(RHYTHM_COLOR, result.rhythm))
         button = getattr(frame, "action_button", None)
         if button is not None:
             button.configure(text="Rewrite" if result.status == auto_tagger.STATUS_TAGGED or result.existing_vibe or result.existing_rhythm else "Write")
@@ -947,18 +947,18 @@ class AutoTaggerApp(tk.Frame):
             self.details.configure(state="disabled")
             return
         self._put("Chosen\n", "head_scores")
-        self._put(f"{'':<22}{'vibe':>10}  {'rhythm':>10}  {'was':>18}\n", "muted")
+        self._put(f"{'':<22}{'vibe':<16}  {'rhythm':<18}  was\n", "muted")
         for index, result in enumerate(results):
             was = "—"
             if result.existing_vibe or result.existing_rhythm:
                 was = f"{result.existing_vibe or '—'} / {result.existing_rhythm or '—'}"
-            line = f"{_short_name(result.track):<22}{(result.vibe or '—'):>10}  {(result.rhythm or '—'):>10}  {was:>18}\n"
+            line = f"{_short_name(result.track):<22}{(result.vibe or '—'):<16}  {(result.rhythm or '—'):<18}  {was}\n"
             self._put(line, f"song{index % len(SONG_SHADES)}")
         self._put("\n", "body")
         sections = (
             ("Energy", "energy", (("BPM", "bpm", "{:.1f}"), ("RMS", "rms_mean", "{:.3f}"), ("slope", "rel_slope", "{:+.3f}"), ("dyn", "dynamic_range_db", "{:.1f}"))),
             ("Tone", "tone", (("cent", "centroid", "{:.0f}"), ("flat", "flatness", "{:.3f}"), ("harm", "harmonic_ratio", "{:.2f}"), ("maj", "majorness", "{:.2f}"), ("min", "minorness", "{:.2f}"))),
-            ("Groove", "groove", (("onsets", "onset_density", "{:.2f}"), ("crest", "onset_crest", "{:.2f}"), ("sub", "sub_ratio", "{:.2f}"), ("hold", "sub_continuity", "{:.2f}"), ("mid", "mid_ratio", "{:.2f}"), ("high", "high_ratio", "{:.2f}"), ("perc", "percussive_ratio", "{:.2f}"), ("grid", "beat_regularity", "{:.2f}"), ("sync", "syncopation", "{:.2f}"), ("swing", "swing", "{:.2f}"), ("gaps", "ioi_entropy", "{:.2f}"))),
+            ("Groove", "groove", (("onsets", "onset_density", "{:.2f}"), ("crest", "onset_crest", "{:.2f}"), ("sub", "sub_ratio", "{:.2f}"), ("hold", "sub_continuity", "{:.2f}"), ("off", "bass_offbeat", "{:.2f}"), ("grid", "beat_regularity", "{:.2f}"), ("swing", "swing", "{:.2f}"), ("phrase", "phrase_volatility", "{:.2f}"), ("pitch", "pitch_volatility", "{:.2f}"))),
         )
         for title, section, fields in sections:
             self._put(title + "\n", f"head_{section}")
@@ -1686,6 +1686,11 @@ class AutoTaggerApp(tk.Frame):
 
 def _key(result: auto_tagger.TrackResult) -> str:
     return result.path
+
+
+def _tone(table: dict[str, str], label: str | None) -> str:
+    primary = (label or "").split("/")[0]
+    return table.get(primary, MUTED)
 
 
 def _short_name(track: str) -> str:

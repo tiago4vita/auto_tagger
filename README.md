@@ -5,7 +5,7 @@ Auto Tagger listens to a folder of DJ audio and writes two labels into each file
 - **Vibe** goes in the Comment field.
 - **Rhythm** goes in Grouping and in Comment 2.
 
-Traktor Pro 4 can show those fields in the browser. The labels come from a fixed list, so every file gets exactly one vibe and one rhythm.
+Traktor Pro 4 can show those fields in the browser. The labels come from a fixed list. When the runner-up score is within 10% of the winner, the field holds both, winner first, as in `warm/peak`.
 
 With no arguments, a window opens. You can also run it from the command line.
 
