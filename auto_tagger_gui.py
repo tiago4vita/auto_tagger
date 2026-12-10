@@ -50,6 +50,17 @@ SECTION_COLOR = {
     "tone": "#c4b5fd",
     "groove": "#7eb6ff",
 }
+WAS_WIDTH = 32
+COMPARE_BG = "#1b2433"
+SONG_SHADES = (
+    ("#d6e4ff", "#243044"),
+    ("#ffd8b8", "#32261c"),
+    ("#c9f3de", "#1c3028"),
+    ("#f3d0f0", "#2e2230"),
+    ("#ffe7a8", "#302c18"),
+    ("#ffcfcf", "#301e1e"),
+)
+LINK_COLORS = ("#7eb6ff", "#e7c15a", "#e7a0e0", "#3ecf8e", "#ff8a3d")
 
 VIBE_HELP = (
     ("warm", "Melodic, harmonic, soulful, uplifting, high tonal warmth"),
@@ -137,6 +148,8 @@ class AutoTaggerApp(tk.Frame):
         self.csv_path: Path | None = None
         self.log_path: Path | None = None
         self.selected_key: str | None = None
+        self.compare_keys: list[str] = []
+        self._hover_field: tuple[str, str] | None = None
         self.pending_results: list[auto_tagger.TrackResult] = []
         self.presets = rhythm_presets.load_presets()
         self.cal_rhythm = "driving"
@@ -283,8 +296,19 @@ class AutoTaggerApp(tk.Frame):
         )
         self.progress.pack(fill="x")
 
-        table_wrap = tk.Frame(self.library, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
-        table_wrap.pack(fill="both", expand=True, padx=22, pady=(0, 8))
+        self.detail_pane = tk.PanedWindow(
+            self.library,
+            orient="vertical",
+            bg=BORDER,
+            sashwidth=8,
+            sashrelief="flat",
+            sashcursor="sb_v_double_arrow",
+            opaqueresize=True,
+            bd=0,
+            showhandle=False,
+        )
+        self.detail_pane.pack(fill="both", expand=True, padx=22, pady=(0, 8))
+        table_wrap = tk.Frame(self.detail_pane, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
         header = tk.Frame(table_wrap, bg=SURFACE_2)
         header.pack(fill="x")
         for text, width in (
@@ -292,7 +316,7 @@ class AutoTaggerApp(tk.Frame):
             ("BPM", 8),
             ("Vibe", 12),
             ("Rhythm", 12),
-            ("Was", 18),
+            ("Was", WAS_WIDTH),
             ("", 12),
         ):
             label = tk.Label(
@@ -323,11 +347,10 @@ class AutoTaggerApp(tk.Frame):
         self.list_canvas.bind("<Enter>", lambda _e: self.list_canvas.bind_all("<MouseWheel>", self._on_list_wheel))
         self.list_canvas.bind("<Leave>", lambda _e: self.list_canvas.unbind_all("<MouseWheel>"))
 
-        details_wrap = tk.Frame(self.library, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
-        details_wrap.pack(fill="x", padx=22, pady=(0, 8))
+        details_wrap = tk.Frame(self.detail_pane, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
         self.details = tk.Text(
             details_wrap,
-            height=12,
+            height=8,
             bg=SURFACE,
             fg=TEXT,
             insertbackground=TEXT,
@@ -342,6 +365,8 @@ class AutoTaggerApp(tk.Frame):
         self.details.configure(yscrollcommand=details_scroll.set)
         self.details.pack(side="left", fill="both", expand=True)
         details_scroll.pack(side="right", fill="y")
+        self.detail_pane.add(table_wrap, stretch="always", minsize=160, height=340)
+        self.detail_pane.add(details_wrap, stretch="always", minsize=120, height=200)
         self._configure_detail_tags()
         self._set_details_plain("Select a track to see the scores and the measurements behind the labels.")
         self.details.bind("<Key>", self._readonly_key)
@@ -377,6 +402,8 @@ class AutoTaggerApp(tk.Frame):
         for name, color in RHYTHM_COLOR.items():
             self.details.tag_configure(f"rhythm_{name}", font=(mono[0], 10, "bold"), foreground=color)
             self.details.tag_configure(f"rhythm_dim_{name}", font=mono, foreground=color)
+        for index, (fg, bg) in enumerate(SONG_SHADES):
+            self.details.tag_configure(f"song{index}", font=mono, foreground=fg, background=bg)
 
     def _style_tree(self) -> None:
         style = ttk.Style(self)
@@ -761,6 +788,7 @@ class AutoTaggerApp(tk.Frame):
         self.results_by_id.clear()
         self.row_frames.clear()
         self.selected_key = None
+        self.compare_keys.clear()
 
     def _show_track_report(self, results: list[auto_tagger.TrackResult]) -> None:
         ordered = sorted(results, key=lambda item: item.track.lower())
@@ -808,16 +836,20 @@ class AutoTaggerApp(tk.Frame):
         was = "—"
         if result.existing_vibe or result.existing_rhythm:
             was = f"{result.existing_vibe or '—'} / {result.existing_rhythm or '—'}"
-        was_label = tk.Label(row, text=was, bg=SURFACE, fg=MUTED, width=18, anchor="w", font=(self.font_family, 9))
+        was_label = tk.Label(row, text=was, bg=SURFACE, fg=MUTED, width=WAS_WIDTH, anchor="w", font=(self.font_family, 9))
         was_label.pack(side="left")
         action = "Rewrite" if result.existing_vibe or result.existing_rhythm else "Write"
         if result.status == auto_tagger.STATUS_TAGGED:
             action = "Rewrite"
         button = self._button(row, action, lambda r=result: self.write_track(r), primary=False)
-        button.pack(side="right", padx=8, pady=3)
+        button.pack(side="right", padx=(4, 8), pady=3)
+        compare = self._button(row, "Compare", lambda item=key: self._toggle_compare(item), primary=False)
+        compare.pack(side="right", padx=4, pady=3)
+        compare.configure(state="disabled")
         if result.status == auto_tagger.STATUS_ERROR or not result.vibe or not result.rhythm:
             button.configure(state="disabled")
         row.action_button = button  # type: ignore[attr-defined]
+        row.compare_button = compare  # type: ignore[attr-defined]
 
         for widget in (row, name, bpm_label, vibe, rhythm, was_label):
             widget.bind("<Button-1>", lambda _event, item=result: self._select(_key(item)))
@@ -825,6 +857,7 @@ class AutoTaggerApp(tk.Frame):
             self.list_canvas.update_idletasks()
             self.list_canvas.yview_moveto(1.0)
         self._paint_row(key)
+        self._update_compare_buttons()
 
     def _refresh_row(self, result: auto_tagger.TrackResult) -> None:
         key = _key(result)
@@ -845,7 +878,12 @@ class AutoTaggerApp(tk.Frame):
         frame = self.row_frames.get(key)
         if frame is None:
             return
-        bg = SELECT if key == self.selected_key else SURFACE
+        if key == self.selected_key:
+            bg = SELECT
+        elif key in self.compare_keys:
+            bg = COMPARE_BG
+        else:
+            bg = SURFACE
         frame.configure(bg=bg)
         for child in frame.winfo_children():
             if isinstance(child, tk.Label):
@@ -853,48 +891,101 @@ class AutoTaggerApp(tk.Frame):
 
     def _select(self, key: str) -> None:
         previous = self.selected_key
+        if key in self.compare_keys:
+            self.compare_keys.remove(key)
         self.selected_key = key
         if previous:
             self._paint_row(previous)
         self._paint_row(key)
-        result = self.results_by_id.get(key)
-        if result is not None:
-            self._show_result(result)
+        self._update_compare_buttons()
+        self._render_details(self._compared_results())
         self._refresh_calibrate()
 
+    def _toggle_compare(self, key: str) -> None:
+        if self.running or key == self.selected_key or key not in self.results_by_id:
+            return
+        if key in self.compare_keys:
+            self.compare_keys.remove(key)
+        else:
+            self.compare_keys.append(key)
+        self._paint_row(key)
+        self._update_compare_buttons()
+        self._render_details(self._compared_results())
+
+    def _compared_results(self) -> list[auto_tagger.TrackResult]:
+        keys: list[str] = []
+        if self.selected_key and self.selected_key in self.results_by_id:
+            keys.append(self.selected_key)
+        for key in self.compare_keys:
+            if key not in keys and key in self.results_by_id:
+                keys.append(key)
+        return [self.results_by_id[key] for key in keys]
+
+    def _update_compare_buttons(self, busy: bool = False) -> None:
+        unlocked = self.selected_key is not None and not busy and not self.running
+        for key, frame in self.row_frames.items():
+            button = getattr(frame, "compare_button", None)
+            if button is None:
+                continue
+            if not unlocked:
+                button.configure(state="disabled", text="Compare", bg=SURFACE_2, fg=MUTED)
+            elif key == self.selected_key:
+                button.configure(state="normal", text="Base", bg=SURFACE_2, fg=TEXT)
+            elif key in self.compare_keys:
+                button.configure(state="normal", text="Added", bg=SELECT, fg=TEXT)
+            else:
+                button.configure(state="normal", text="Compare", bg=SURFACE_2, fg=TEXT)
+
     def _show_result(self, result: auto_tagger.TrackResult) -> None:
+        self._render_details(self._compared_results() or [result])
+
+    def _render_details(self, results: list[auto_tagger.TrackResult]) -> None:
         self.details.configure(state="normal")
         self.details.delete("1.0", "end")
-        self._put(result.track + "\n", "title")
-        status = result.status
-        if result.status == auto_tagger.STATUS_ERROR:
-            self._put(f"{status} — {result.message}\n\n", "error")
-            self._put(result.details or "", "muted")
+        if not results:
+            self._put("Select a track to see the scores and the measurements behind the labels.", "body")
             self.details.configure(state="disabled")
             return
-        self._put(f"{status} — {result.message}\n\n", "muted")
         self._put("Chosen\n", "head_scores")
-        self._put_label(result.vibe, "vibe", bold=True)
-        self._put("   /   ", "body")
-        self._put_label(result.rhythm, "rhythm", bold=True)
-        self._put("\n\n", "body")
-        if result.existing_vibe or result.existing_rhythm:
-            self._put("Already on the file\n", "head_scores")
-            self._put_label(result.existing_vibe, "vibe", bold=False)
-            self._put("   /   ", "body")
-            self._put_label(result.existing_rhythm, "rhythm", bold=False)
-            self._put("\n\n", "body")
-        measurements = _measurement_groups(result.details)
-        for title, section, line in measurements:
+        self._put(f"{'':<22}{'vibe':>10}  {'rhythm':>10}  {'was':>18}\n", "muted")
+        for index, result in enumerate(results):
+            was = "—"
+            if result.existing_vibe or result.existing_rhythm:
+                was = f"{result.existing_vibe or '—'} / {result.existing_rhythm or '—'}"
+            line = f"{_short_name(result.track):<22}{(result.vibe or '—'):>10}  {(result.rhythm or '—'):>10}  {was:>18}\n"
+            self._put(line, f"song{index % len(SONG_SHADES)}")
+        self._put("\n", "body")
+        sections = (
+            ("Energy", "energy", (("BPM", "bpm", "{:.1f}"), ("RMS", "rms_mean", "{:.3f}"), ("slope", "rel_slope", "{:+.3f}"), ("dyn", "dynamic_range_db", "{:.1f}"))),
+            ("Tone", "tone", (("cent", "centroid", "{:.0f}"), ("flat", "flatness", "{:.3f}"), ("harm", "harmonic_ratio", "{:.2f}"), ("maj", "majorness", "{:.2f}"), ("min", "minorness", "{:.2f}"))),
+            ("Groove", "groove", (("onsets", "onset_density", "{:.2f}"), ("crest", "onset_crest", "{:.2f}"), ("sub", "sub_ratio", "{:.2f}"), ("hold", "sub_continuity", "{:.2f}"), ("mid", "mid_ratio", "{:.2f}"), ("high", "high_ratio", "{:.2f}"), ("perc", "percussive_ratio", "{:.2f}"), ("grid", "beat_regularity", "{:.2f}"), ("sync", "syncopation", "{:.2f}"), ("swing", "swing", "{:.2f}"), ("gaps", "ioi_entropy", "{:.2f}"))),
+        )
+        for title, section, fields in sections:
             self._put(title + "\n", f"head_{section}")
-            self._put(line + "\n\n", "body")
-        if result.vibe_scores:
-            self._put("Vibe scores\n", "head_scores")
-            self._put_scores(result.vibe_scores, auto_tagger.VIBES, "vibe", result.vibe)
+            self._put(f"{'':<22}" + "".join(f"{label:>8}" for label, _key, _fmt in fields) + "\n", "muted")
+            for index, result in enumerate(results):
+                if result.status == auto_tagger.STATUS_ERROR or not result.measurements:
+                    line = f"{_short_name(result.track):<22}{result.message or 'no measurements'}\n"
+                else:
+                    cells = []
+                    for _label, field, fmt in fields:
+                        cells.append(fmt.format(float(result.measurements.get(field, 0.0))))
+                    line = f"{_short_name(result.track):<22}" + "".join(f"{cell:>8}" for cell in cells) + "\n"
+                self._put(line, f"song{index % len(SONG_SHADES)}")
             self._put("\n", "body")
-        if result.rhythm_scores:
+        if any(item.vibe_scores for item in results):
+            self._put("Vibe scores\n", "head_scores")
+            self._put(f"{'':<22}" + "".join(f"{name:>8}" for name in auto_tagger.VIBES) + "\n", "muted")
+            for index, result in enumerate(results):
+                cells = [f"{result.vibe_scores.get(name, 0.0):.2f}" for name in auto_tagger.VIBES]
+                self._put(f"{_short_name(result.track):<22}" + "".join(f"{cell:>8}" for cell in cells) + "\n", f"song{index % len(SONG_SHADES)}")
+            self._put("\n", "body")
+        if any(item.rhythm_scores for item in results):
             self._put("Rhythm scores\n", "head_scores")
-            self._put_scores(result.rhythm_scores, auto_tagger.RHYTHMS, "rhythm", result.rhythm)
+            self._put(f"{'':<22}" + "".join(f"{name:>10}" for name in auto_tagger.RHYTHMS) + "\n", "muted")
+            for index, result in enumerate(results):
+                cells = [f"{result.rhythm_scores.get(name, 0.0):.2f}" for name in auto_tagger.RHYTHMS]
+                self._put(f"{_short_name(result.track):<22}" + "".join(f"{cell:>10}" for cell in cells) + "\n", f"song{index % len(SONG_SHADES)}")
         self.details.configure(state="disabled")
 
     def _put(self, text: str, tag: str) -> None:
@@ -973,6 +1064,7 @@ class AutoTaggerApp(tk.Frame):
                 continue
             writable = bool(result.vibe and result.rhythm and result.status != auto_tagger.STATUS_ERROR)
             button.configure(state="disabled" if busy or not writable else "normal")
+        self._update_compare_buttons(busy=busy)
 
     def _show_view(self, name: str) -> None:
         if name == "calibrate":
@@ -1050,6 +1142,7 @@ class AutoTaggerApp(tk.Frame):
             font=("Consolas", 9),
         )
         self.cal_lcd.pack(fill="x", padx=18, pady=(2, 8))
+        self._assign_links()
         self._show_rhythm("driving")
 
     def _build_rhythm_page(self, page: tk.Frame, rhythm: str) -> None:
@@ -1060,6 +1153,8 @@ class AutoTaggerApp(tk.Frame):
         tk.Frame(page, bg=color, width=3).pack(side="left", fill="y")
         body = tk.Frame(page, bg=SURFACE)
         body.pack(side="left", fill="both", expand=True, padx=8, pady=6)
+        if spec.get("filter"):
+            self._add_filter(body, rhythm, spec["filter"])
 
         groups: list[tuple[str, list[dict]]] = []
         for control in spec["controls"]:
@@ -1092,6 +1187,104 @@ class AutoTaggerApp(tk.Frame):
             for control in controls:
                 self._add_mod(row, rhythm, control)
 
+    def _add_filter(self, body: tk.Frame, rhythm: str, filt: dict) -> None:
+        color = RHYTHM_COLOR[rhythm]
+        strip = tk.Frame(body, bg=SURFACE)
+        strip.pack(fill="x", pady=(0, 2))
+        head = tk.Frame(strip, bg=SURFACE)
+        head.pack(fill="x")
+        led = tk.Canvas(head, width=8, height=8, bg=SURFACE, highlightthickness=0, bd=0)
+        led.pack(side="left", padx=(2, 6), pady=2)
+        title = tk.Label(head, text="LISTEN", bg=SURFACE, fg=color, font=(self.font_family, 8, "bold"))
+        title.pack(side="left")
+        self._cal_groups[rhythm]["listen"] = led
+        help_text = filt["help"]
+        self._bind_hover(head, lambda text=help_text: text)
+        self._bind_hover(title, lambda text=help_text: text)
+        row = tk.Frame(strip, bg=SURFACE)
+        row.pack(fill="x")
+        types = tk.Frame(row, bg=SURFACE)
+        types.pack(side="left", padx=(2, 8), pady=8)
+        tk.Label(types, text="filter", bg=SURFACE, fg=TEXT, font=(self.font_family, 8)).pack()
+        buttons: dict[int, tk.Button] = {}
+        self._filter_types = getattr(self, "_filter_types", {})
+        for value, label in ((rhythm_presets.FILTER_LP, "low pass"), (rhythm_presets.FILTER_HP, "high pass"), (rhythm_presets.FILTER_BP, "band pass")):
+            button = tk.Button(
+                types,
+                text=label,
+                command=lambda chosen=rhythm, kind=value: self._set_filter_type(chosen, kind),
+                bg=SURFACE_2,
+                fg=TEXT,
+                activebackground=ACCENT,
+                activeforeground="#1a1008",
+                relief="flat",
+                bd=0,
+                padx=8,
+                pady=3,
+                font=(self.font_family, 8),
+                cursor="hand2",
+            )
+            button.pack(fill="x", pady=1)
+            buttons[value] = button
+            self._bind_hover(button, lambda text=help_text: text)
+        self._filter_types[rhythm] = buttons
+        self._add_mod(row, rhythm, {
+            "key": "filter_lo",
+            "label": "low" if int(filt["type"]) == rhythm_presets.FILTER_BP else "cutoff",
+            "feature": "filter_edge",
+            "lo": 40.0,
+            "hi": 8000.0,
+            "digits": 0,
+            "scale": "log",
+            "help": "Low edge of a band pass, or the cutoff of a low pass or high pass.",
+        })
+        self._add_mod(row, rhythm, {
+            "key": "filter_hi",
+            "label": "high",
+            "feature": "filter_edge",
+            "lo": 40.0,
+            "hi": 8000.0,
+            "digits": 0,
+            "scale": "log",
+            "help": "Top of the band pass. Hidden for low pass and high pass.",
+        })
+        self._add_mod(row, rhythm, {
+            "key": "filter_level",
+            "label": "amount",
+            "op": ">=",
+            "lo": 0.0,
+            "hi": 1.0,
+            "digits": 2,
+            "help": "Share of the 20 Hz–8 kHz energy that has to sit inside the filter.",
+        })
+        if int(filt["type"]) != rhythm_presets.FILTER_BP:
+            self._cal_rows[rhythm]["filter_hi"]["block"].pack_forget()
+
+    def _set_filter_type(self, rhythm: str, kind: int) -> None:
+        self.presets[rhythm]["filter_type"] = float(kind)
+        if self._save_job is not None:
+            self.after_cancel(self._save_job)
+        self._save_job = self.after(200, self._save_presets)
+        self._sync_filter(rhythm)
+        if rhythm == self.cal_rhythm:
+            self._refresh_calibrate()
+
+    def _sync_filter(self, rhythm: str) -> None:
+        if rhythm not in getattr(self, "_filter_types", {}):
+            return
+        kind = int(round(self.presets[rhythm]["filter_type"]))
+        for value, button in self._filter_types[rhythm].items():
+            selected = value == kind
+            button.configure(bg=ACCENT if selected else SURFACE_2, fg="#1a1008" if selected else TEXT)
+        self._cal_rows[rhythm]["filter_lo"]["name"].configure(text="low" if kind == rhythm_presets.FILTER_BP else "cutoff")
+        high = self._cal_rows[rhythm]["filter_hi"]["block"]
+        level = self._cal_rows[rhythm]["filter_level"]["block"]
+        if kind == rhythm_presets.FILTER_BP:
+            if not high.winfo_manager():
+                high.pack(side="left", padx=3, before=level)
+        elif high.winfo_manager():
+            high.pack_forget()
+
     def _add_mod(self, row: tk.Frame, rhythm: str, spec: dict) -> None:
         key = spec["key"]
         kind = self._mod_kind(spec, key)
@@ -1120,10 +1313,19 @@ class AutoTaggerApp(tk.Frame):
         high_label.pack(side="right")
         value = tk.Label(block, text="", bg=SURFACE, fg=ACCENT, font=("Consolas", 8))
         value.pack()
-        row_info = {"spec": spec, "kind": kind, "canvas": canvas, "value": value, "low": low, "high": high}
+        row_info = {
+            "spec": spec,
+            "kind": kind,
+            "canvas": canvas,
+            "value": value,
+            "name": name,
+            "block": block,
+            "low": low,
+            "high": high,
+        }
         self._cal_rows[rhythm][key] = row_info
         for widget in (block, name, canvas, axis, low_label, high_label, value):
-            self._bind_hover(widget, lambda chosen=rhythm, field=key: self._hover_line(chosen, field))
+            self._bind_hover(widget, lambda chosen=rhythm, field=key: self._hover_line(chosen, field), rhythm=rhythm, key=key)
         canvas.bind("<ButtonPress-1>", lambda event, chosen=rhythm, field=key: self._mod_press(event, chosen, field))
         canvas.bind("<B1-Motion>", self._mod_drag)
         canvas.bind("<ButtonRelease-1>", lambda _event: setattr(self, "_mod_drag_state", None))
@@ -1136,9 +1338,37 @@ class AutoTaggerApp(tk.Frame):
             return "rocker"
         return "knob"
 
-    def _bind_hover(self, widget: tk.Misc, text_of) -> None:
-        widget.bind("<Enter>", lambda _event, source=text_of: self.cal_lcd.configure(text=source(), fg=TEXT))
-        widget.bind("<Leave>", lambda _event: self.cal_lcd.configure(text="", fg=MUTED))
+    def _bind_hover(self, widget: tk.Misc, text_of, rhythm: str | None = None, key: str | None = None) -> None:
+        def _enter(_event, source=text_of) -> None:
+            self.cal_lcd.configure(text=source(), fg=TEXT)
+            if rhythm and key:
+                self._hover_field = (rhythm, key)
+                self._repaint_mods()
+
+        def _leave(_event) -> None:
+            self.cal_lcd.configure(text="", fg=MUTED)
+            if rhythm and key and self._hover_field == (rhythm, key):
+                self._hover_field = None
+                self._repaint_mods()
+
+        widget.bind("<Enter>", _enter)
+        widget.bind("<Leave>", _leave)
+
+    def _assign_links(self) -> None:
+        for rhythm, rows in self._cal_rows.items():
+            groups: dict[str, list[str]] = {}
+            for key, row in rows.items():
+                feature = row["spec"].get("feature")
+                if feature:
+                    groups.setdefault(feature, []).append(key)
+            color_index = 0
+            for keys in groups.values():
+                if len(keys) < 2:
+                    continue
+                color = LINK_COLORS[color_index % len(LINK_COLORS)]
+                color_index += 1
+                for key in keys:
+                    rows[key]["link"] = color
 
     def _hover_line(self, rhythm: str, key: str) -> str:
         row = self._cal_rows[rhythm][key]
@@ -1168,18 +1398,27 @@ class AutoTaggerApp(tk.Frame):
             return
         rhythm, key, x0, y0, start = state
         spec = self._cal_rows[rhythm][key]["spec"]
-        span = float(spec["hi"]) - float(spec["lo"]) or 1.0
-        if self._cal_rows[rhythm][key]["kind"] == "rocker":
-            delta = (event.x_root - x0) / 110.0 * span
+        if spec.get("scale") == "log":
+            start_unit = self._value_to_unit(spec, start)
+            delta = (event.x_root - x0) / 140.0 if self._cal_rows[rhythm][key]["kind"] == "rocker" else (y0 - event.y_root) / 140.0
+            raw = self._unit_to_value(spec, start_unit + delta)
         else:
-            delta = (y0 - event.y_root) / 110.0 * span
-        self._on_cal_change(rhythm, key, start + delta, spec)
+            span = float(spec["hi"]) - float(spec["lo"]) or 1.0
+            if self._cal_rows[rhythm][key]["kind"] == "rocker":
+                raw = start + (event.x_root - x0) / 110.0 * span
+            else:
+                raw = start + (y0 - event.y_root) / 110.0 * span
+        self._on_cal_change(rhythm, key, raw, spec)
 
     def _mod_wheel(self, event, rhythm: str, key: str):
         spec = self._cal_rows[rhythm][key]["spec"]
-        step = self._slider_step(spec)
         direction = 1 if event.delta > 0 else -1
-        self._on_cal_change(rhythm, key, self.presets[rhythm][key] + direction * step, spec)
+        current = self.presets[rhythm][key]
+        if spec.get("scale") == "log":
+            raw = current * (1.06 if direction > 0 else 1 / 1.06)
+        else:
+            raw = current + direction * self._slider_step(spec)
+        self._on_cal_change(rhythm, key, raw, spec)
         return "break"
 
     def _show_rhythm(self, rhythm: str) -> None:
@@ -1191,6 +1430,7 @@ class AutoTaggerApp(tk.Frame):
                 page.pack(fill="x")
             else:
                 page.pack_forget()
+        self._sync_filter(rhythm)
         self._refresh_calibrate()
 
     def _on_cal_change(self, rhythm: str, key: str, raw, spec: dict) -> None:
@@ -1245,48 +1485,96 @@ class AutoTaggerApp(tk.Frame):
         for name, led in self._cal_groups[rhythm].items():
             if name == "output":
                 color = OK if rhythm_on else BORDER
+            elif name == "listen":
+                if features is None:
+                    color = BORDER
+                else:
+                    color = OK if rhythm_presets.filter_passes(features, rhythm, self.presets[rhythm]) else WARN
             elif features is None:
                 color = BORDER
             else:
                 color = OK if passed.get(name) else WARN
             self._paint_led(led, color)
+        self._sync_filter(rhythm)
         for key, row in self._cal_rows[rhythm].items():
             spec = row["spec"]
             value = self.presets[rhythm][key]
-            measured = rhythm_presets.measured_value(features, spec) if features is not None and spec.get("feature") else None
+            measured = None
             ok = rule_ok.get(key)
+            if key == "filter_level" and features is not None:
+                measured = rhythm_presets.filter_share(features, self.presets[rhythm])
+                ok = measured is not None and measured >= value
+            elif features is not None and spec.get("feature") and spec["feature"] != "filter_edge":
+                measured = rhythm_presets.measured_value(features, spec)
             if key == "bonus" or key.startswith("pull_"):
                 ok = rhythm_on if features is not None else None
             row["measured"] = measured
             row["ok"] = ok
             row["value"].configure(text=self._format_preset(spec, value))
-            self._paint_mod(row["canvas"], row["kind"], spec, value, measured, ok)
+            self._paint_mod(row["canvas"], row["kind"], spec, value, measured, ok, row.get("link"), self._link_hot(rhythm, key))
 
     def _paint_led(self, canvas: tk.Canvas, color: str) -> None:
         canvas.delete("all")
         canvas.create_oval(1, 1, 7, 7, fill=color, outline="")
 
-    def _paint_mod(self, canvas: tk.Canvas, kind: str, spec: dict, value: float, measured: float | None, ok: bool | None) -> None:
+    def _repaint_mods(self) -> None:
+        rhythm = getattr(self, "cal_rhythm", None)
+        if not rhythm or rhythm not in self._cal_rows or getattr(self, "_refreshing", False):
+            return
+        for key, row in self._cal_rows[rhythm].items():
+            self._paint_mod(
+                row["canvas"],
+                row["kind"],
+                row["spec"],
+                self.presets[rhythm][key],
+                row.get("measured"),
+                row.get("ok"),
+                row.get("link"),
+                self._link_hot(rhythm, key),
+            )
+
+    def _link_hot(self, rhythm: str, key: str) -> bool:
+        color = self._cal_rows[rhythm][key].get("link")
+        if not color or not self._hover_field or self._hover_field[0] != rhythm:
+            return False
+        other = self._cal_rows[rhythm].get(self._hover_field[1])
+        return bool(other and other.get("link") == color)
+
+    def _paint_mod(
+        self,
+        canvas: tk.Canvas,
+        kind: str,
+        spec: dict,
+        value: float,
+        measured: float | None,
+        ok: bool | None,
+        link: str | None = None,
+        hot: bool = False,
+    ) -> None:
         canvas.delete("all")
-        lo = float(spec["lo"])
-        hi = float(spec["hi"])
-        span = hi - lo or 1.0
-
-        def frac(raw: float) -> float:
-            return max(0.0, min(1.0, (raw - lo) / span))
-
+        unit = self._value_to_unit(spec, value)
+        measured_unit = None if measured is None else self._value_to_unit(spec, measured)
         if kind == "knob":
-            self._paint_knob(canvas, spec, frac(value), None if measured is None else frac(measured), ok)
+            self._paint_knob(canvas, spec, unit, measured_unit, ok, link, hot)
         elif kind == "rocker":
-            self._paint_rocker(canvas, frac(value), None if measured is None else frac(measured), ok)
+            self._paint_rocker(canvas, unit, measured_unit, ok)
         else:
-            self._paint_fader(canvas, frac(value), None if measured is None else frac(measured), ok)
+            self._paint_fader(canvas, unit, measured_unit, ok, link, hot)
 
-    def _paint_knob(self, canvas: tk.Canvas, spec: dict, unit: float, measured: float | None, ok: bool | None) -> None:
+    def _paint_knob(
+        self,
+        canvas: tk.Canvas,
+        spec: dict,
+        unit: float,
+        measured: float | None,
+        ok: bool | None,
+        link: str | None = None,
+        hot: bool = False,
+    ) -> None:
         import math
 
         cx, cy, radius = 50, 29, 18
-        canvas.create_oval(cx - 24, cy - 24, cx + 24, cy + 24, fill=SURFACE_2, outline=BORDER)
+        canvas.create_oval(cx - 24, cy - 24, cx + 24, cy + 24, fill=SURFACE_2, outline=link or BORDER, width=3 if hot and link else 1)
         canvas.create_arc(cx - radius, cy - radius, cx + radius, cy + radius, start=225, extent=-270, style="arc", outline=BORDER, width=3)
         if "op" in spec:
             higher = spec["op"] in {">=", ">", "ge_feature"}
@@ -1311,14 +1599,22 @@ class AutoTaggerApp(tk.Frame):
         color = OK if ok else WARN
         canvas.create_oval(x - 3, y - 3, x + 3, y + 3, fill=color, outline="")
 
-    def _paint_fader(self, canvas: tk.Canvas, unit: float, measured: float | None, ok: bool | None) -> None:
+    def _paint_fader(
+        self,
+        canvas: tk.Canvas,
+        unit: float,
+        measured: float | None,
+        ok: bool | None,
+        link: str | None = None,
+        hot: bool = False,
+    ) -> None:
         x, top, bottom = 50, 6, 52
         canvas.create_line(x, top, x, bottom, fill=BORDER, width=4, capstyle="round")
         if measured is not None:
             mark = bottom - measured * (bottom - top)
             canvas.create_line(x - 10, mark, x + 10, mark, fill=OK if ok else WARN, width=2)
         cap = bottom - unit * (bottom - top)
-        canvas.create_rectangle(x - 9, cap - 5, x + 9, cap + 5, fill=ACCENT, outline=BG)
+        canvas.create_rectangle(x - 9, cap - 5, x + 9, cap + 5, fill=ACCENT, outline=link or BG, width=3 if hot and link else 1)
 
     def _paint_rocker(self, canvas: tk.Canvas, unit: float, measured: float | None, ok: bool | None) -> None:
         left, right, y = 6, 94, 29
@@ -1337,16 +1633,46 @@ class AutoTaggerApp(tk.Frame):
         if result is None or not result.measurements:
             return None, result
         try:
-            return auto_tagger.Features(**result.measurements), result
+            from dataclasses import fields as feature_fields
+
+            data = {item.name: 0.0 for item in feature_fields(auto_tagger.Features)}
+            data.update(result.measurements)
+            return auto_tagger.Features(**data), result
         except TypeError:
             return None, result
 
     @staticmethod
     def _format_preset(spec: dict, value: float) -> str:
+        if spec.get("scale") == "log":
+            return f"{value:.0f} Hz"
         return f"{value:.{int(spec['digits'])}f}"
 
     @staticmethod
+    def _value_to_unit(spec: dict, value: float) -> float:
+        import math
+
+        lo = float(spec["lo"])
+        hi = float(spec["hi"])
+        if spec.get("scale") == "log" and lo > 0 and hi > lo and value > 0:
+            return max(0.0, min(1.0, math.log(value / lo) / math.log(hi / lo)))
+        span = hi - lo or 1.0
+        return max(0.0, min(1.0, (value - lo) / span))
+
+    @staticmethod
+    def _unit_to_value(spec: dict, unit: float) -> float:
+        import math
+
+        unit = max(0.0, min(1.0, unit))
+        lo = float(spec["lo"])
+        hi = float(spec["hi"])
+        if spec.get("scale") == "log" and lo > 0 and hi > lo:
+            return lo * ((hi / lo) ** unit)
+        return lo + unit * (hi - lo)
+
+    @staticmethod
     def _slider_step(spec: dict) -> float:
+        if spec.get("scale") == "log":
+            return 1.0
         if int(spec["digits"]) <= 1:
             return 0.1
         if float(spec["hi"]) - float(spec["lo"]) <= 1.5:
@@ -1360,6 +1686,13 @@ class AutoTaggerApp(tk.Frame):
 
 def _key(result: auto_tagger.TrackResult) -> str:
     return result.path
+
+
+def _short_name(track: str) -> str:
+    stem = track.rsplit(".", 1)[0]
+    if len(stem) <= 20:
+        return stem
+    return stem[:19] + "…"
 
 
 def _measurement_groups(details: str) -> list[tuple[str, str, str]]:

@@ -36,12 +36,12 @@ The window always analyzes every track, including ones that already have Comment
 
 - **Workers** is how many tracks are analyzed at once. The default is 2. Each worker loads the audio libraries, and more than a couple at once can exhaust the Windows paging file. The run never starts more than 4.
 - **Analyze** predicts a vibe and a rhythm for every file. The **Was** column shows the labels already in the file.
-- Each row has **Write** or **Rewrite**. That button asks before changing that one file. Rewrite is for a track that already has a Comment or Grouping. The list colors vibe and rhythm from cool (chill, minimal) to hot (peak, percussive).
-- **Calibrate** is one preset per rhythm, laid out as a single module: knobs, short faders, and band rockers. The words at each end of a control are the two extremes of that measurement. Hover a control for what it means and how the selected track sits against it. The library list updates on the next Analyze. The numbers are saved in `rhythm_presets.json` next to the app. Reset restores one rhythm. The underlying score weights stay fixed.
+- Each row has **Write** or **Rewrite**, and **Compare** once a track is selected. Compare adds that song to the detail panel. Each measurement is one block with a shaded row per song. Drag the bar between the list and the detail panel to give either side more room.
+- **Calibrate** is one preset per rhythm: knobs, short faders, and a listen filter (low pass, high pass, or band pass, plus frequency). Knobs that share a measurement draw a matching ring; hovering one brightens the set. Hover a control for what it means. The library list updates on the next Analyze. The numbers are saved in `rhythm_presets.json` next to the app. Reset restores one rhythm. The underlying score weights stay fixed.
 
 Drop a music folder onto the dashed area. The scan includes subfolders, then analysis starts. You can also paste a path or use **Browse**, then press **Analyze**.
 
-The list and the panel under it show one result per track. Click a row for the scores and the measurements, grouped into energy, tone, and groove. **Cancel** finishes the tracks already in progress. **Labels** lists the vocabulary. **Open CSV** appears after an analysis.
+The list and the panel under it show one result per track. Click a row to make it the base, then **Compare** on other rows to stack them in the detail panel, one shaded row per song. Drag the divider to resize that panel. **Cancel** finishes the tracks already in progress. **Labels** lists the vocabulary. **Open CSV** appears after an analysis.
 
 ## Command line
 

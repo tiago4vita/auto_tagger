@@ -29,7 +29,7 @@ from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
-from rhythm_presets import normalize_presets, rhythm_gates
+from rhythm_presets import SPECTRUM_BANDS, normalize_presets, rhythm_gates, spectrum_edges
 
 
 def _limit_numeric_threads() -> None:
@@ -181,6 +181,22 @@ class Features:
     high_ratio: float
     percussive_ratio: float
     tempogram_clarity: float
+    spec_00: float
+    spec_01: float
+    spec_02: float
+    spec_03: float
+    spec_04: float
+    spec_05: float
+    spec_06: float
+    spec_07: float
+    spec_08: float
+    spec_09: float
+    spec_10: float
+    spec_11: float
+    spec_12: float
+    spec_13: float
+    spec_14: float
+    spec_15: float
 
 
 @dataclass
@@ -897,6 +913,7 @@ def extract_features(samples: np.ndarray, sample_rate: int) -> Features:
     freqs = librosa.fft_frequencies(sr=sample_rate, n_fft=N_FFT)
     sub_ratio, sub_continuity = _sub_bass(magnitudes, freqs)
     mid_ratio, high_ratio = _band_shares(magnitudes, freqs)
+    spectrum = _spectrum_shares(magnitudes, freqs)
     hf_transient = _high_frequency_flux(magnitudes, freqs)
 
     bpm, beat_regularity, syncopation, clarity = _groove(onset_env, sample_rate, librosa)
@@ -940,6 +957,7 @@ def extract_features(samples: np.ndarray, sample_rate: int) -> Features:
         high_ratio=_finite(high_ratio),
         percussive_ratio=float(np.clip(_finite(percussive_ratio, 0.5), 0.0, 1.0)),
         tempogram_clarity=_finite(clarity, 1.0),
+        **{f"spec_{index:02d}": _finite(spectrum[index]) for index in range(SPECTRUM_BANDS)},
     )
 
 
@@ -1574,6 +1592,20 @@ def _band_shares(magnitudes: np.ndarray, freqs: np.ndarray) -> tuple[float, floa
     mid_ratio = float(np.sum(magnitudes[mid])) / total if np.any(mid) else 0.0
     high_ratio = float(np.sum(magnitudes[high])) / total if np.any(high) else 0.0
     return mid_ratio, high_ratio
+
+
+def _spectrum_shares(magnitudes: np.ndarray, freqs: np.ndarray) -> list[float]:
+    """Energy in each log band from 20 Hz to 8 kHz, as a share of that range."""
+
+    edges = spectrum_edges()
+    above = freqs >= 20.0
+    total = float(np.sum(magnitudes[above])) + 1e-9 if np.any(above) else 1.0
+    shares: list[float] = []
+    for index in range(SPECTRUM_BANDS):
+        start, end = edges[index], edges[index + 1]
+        band = (freqs >= start) & (freqs < end if index < SPECTRUM_BANDS - 1 else freqs <= end)
+        shares.append(float(np.sum(magnitudes[band])) / total if np.any(band) else 0.0)
+    return shares
 
 
 def _high_frequency_flux(magnitudes: np.ndarray, freqs: np.ndarray) -> float:

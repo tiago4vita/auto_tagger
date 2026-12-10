@@ -75,10 +75,17 @@ RHYTHM_SPECS: dict[str, dict] = {
     },
     "broken": {
         "blurb": (
-            "Either amen-style peaks that step off the 4/4 in the high band, "
-            "or a tight repeating high-band cell. A pure metronome click is not that cell."
+            "Either amen-style peaks that step off the 4/4, "
+            "or a tight repeating cell. The filter says which band those hits have to live in."
         ),
         "match": "any",
+        "filter": {
+            "type": 1,
+            "lo": 2000.0,
+            "hi": 8000.0,
+            "level": 0.08,
+            "help": "Where the break is allowed to live. Low pass keeps energy under the cutoff, high pass keeps it above, band pass keeps the span between the two frequencies.",
+        },
         "bonus": {"lo": 0.0, "hi": 4.0, "default": 2.30, "digits": 2, "help": "Points added when either broken path matches."},
         "pulls": [
             {"key": "pull_driving", "default": 1.00, "lo": 0.0, "hi": 3.0, "digits": 2, "help": "Points taken off driving so a break does not stay a 4/4."},
@@ -89,9 +96,6 @@ RHYTHM_SPECS: dict[str, dict] = {
             {"key": "amen_crest_min", "group": "Off the grid", "feature": "onset_crest", "op": ">=", "label": "Defined peaks", "help": "The hits that leave the grid are still sharp.", "lo": 1.0, "hi": 8.0, "default": 2.0, "digits": 2},
             {"key": "amen_regularity_max", "group": "Off the grid", "feature": "beat_regularity", "op": "<=", "label": "Grid ceiling", "help": "Above this the pattern is too straight to be a break.", "lo": 0.0, "hi": 1.0, "default": 0.62, "digits": 2},
             {"key": "amen_ioi_min", "group": "Off the grid", "feature": "ioi_entropy", "op": ">=", "label": "Uneven gaps", "help": "How many different gaps sit between hits. Higher means the 4/4 is broken up.", "lo": 0.0, "hi": 1.0, "default": 0.45, "digits": 2},
-            {"key": "amen_high_margin", "group": "Off the grid", "feature": "high_ratio", "other": "mid_ratio", "op": "ge_feature", "label": "High band over mid", "help": "2–8 kHz minus 200–2000 Hz. At 0 the crack is at least as strong as the drum body.", "lo": -0.40, "hi": 0.40, "default": 0.0, "digits": 2},
-            {"key": "amen_high_min", "group": "Off the grid", "feature": "high_ratio", "op": ">=", "label": "High-band share", "help": "Absolute share of energy in 2–8 kHz, so a tiny bright click does not count.", "lo": 0.0, "hi": 1.0, "default": 0.08, "digits": 2},
-            {"key": "cell_high_margin", "group": "Repeating cell", "feature": "high_ratio", "other": "mid_ratio", "op": "ge_feature", "label": "High band over mid", "help": "The repeating cell lives in the crack, not the mid-band drums.", "lo": -0.40, "hi": 0.40, "default": 0.0, "digits": 2},
             {"key": "cell_crest_min", "group": "Repeating cell", "feature": "onset_crest", "op": ">=", "label": "Sharp cell", "help": "The looped cell is made of defined peaks.", "lo": 1.0, "hi": 8.0, "default": 3.95, "digits": 2},
             {"key": "cell_regularity_min", "group": "Repeating cell", "feature": "beat_regularity", "op": ">=", "label": "Cell repeats", "help": "The same cell loops tightly.", "lo": 0.0, "hi": 1.0, "default": 0.72, "digits": 2},
             {"key": "cell_ioi_min", "group": "Repeating cell", "feature": "ioi_entropy", "op": ">=", "label": "Not a metronome", "help": "A pure click has almost no gap variety. The cell needs a little.", "lo": 0.0, "hi": 1.0, "default": 0.18, "digits": 2},
@@ -112,14 +116,20 @@ RHYTHM_SPECS: dict[str, dict] = {
     },
     "percussive": {
         "blurb": (
-            "Tribal, jungle color, Brazilian funk: dense hits whose body is the mid band, "
-            "not the high-band crack. A broken match takes priority."
+            "Tribal, jungle color, Brazilian funk: dense hits inside the filter, "
+            "not a high crack. A broken match takes priority."
         ),
         "match": "all",
-        "bonus": {"lo": 0.0, "hi": 4.0, "default": 1.50, "digits": 2, "help": "Points added when the mid-band percussion matches and broken did not."},
+        "filter": {
+            "type": 2,
+            "lo": 200.0,
+            "hi": 2000.0,
+            "level": 0.22,
+            "help": "Where the percussion is allowed to live. Band pass is the drum body between the two frequencies. Low pass and high pass use one cutoff.",
+        },
+        "bonus": {"lo": 0.0, "hi": 4.0, "default": 1.50, "digits": 2, "help": "Points added when the filtered percussion matches and broken did not."},
         "pulls": [],
         "controls": [
-            {"key": "mid_over_high", "group": "Tropical mid band", "feature": "high_ratio", "other": "mid_ratio", "op": "<", "label": "High band under mid", "help": "2–8 kHz minus 200–2000 Hz. Negative means the drum body outweighs the crack. 0 is the line.", "lo": -0.50, "hi": 0.50, "default": 0.0, "digits": 2},
             {"key": "density_min", "group": "Tropical mid band", "feature": "onset_density", "op": ">=", "label": "Dense hits", "help": "Hits per second. Tribal and funk percussion stays busy.", "lo": 0.0, "hi": 12.0, "default": 3.0, "digits": 1},
             {"key": "percussive_min", "group": "Tropical mid band", "feature": "percussive_ratio", "op": ">=", "label": "Percussive share", "help": "How much of the sound is attack rather than a held tone.", "lo": 0.0, "hi": 1.0, "default": 0.35, "digits": 2},
         ],
@@ -163,6 +173,12 @@ def default_presets() -> dict[str, dict[str, float]]:
             values[pull["key"]] = float(pull["default"])
         for control in spec["controls"]:
             values[control["key"]] = float(control["default"])
+        filt = spec.get("filter")
+        if filt:
+            values["filter_type"] = float(filt["type"])
+            values["filter_lo"] = float(filt["lo"])
+            values["filter_hi"] = float(filt["hi"])
+            values["filter_level"] = float(filt["level"])
         presets[rhythm] = values
     return presets
 
@@ -242,14 +258,92 @@ def group_results(features, rhythm: str, values: dict[str, float]) -> list[tuple
     return [(name, all(ok for _control, ok in grouped[name]), grouped[name]) for name in order]
 
 
+SPECTRUM_BANDS = 16
+SPECTRUM_LO = 20.0
+SPECTRUM_HI = 8000.0
+FILTER_LP = 0
+FILTER_HP = 1
+FILTER_BP = 2
+
+
+def spectrum_edges() -> list[float]:
+    """Log-spaced edges from 20 Hz to 8 kHz. One more edge than there are bands."""
+
+    import math
+
+    log_lo = math.log(SPECTRUM_LO)
+    log_hi = math.log(SPECTRUM_HI)
+    return [math.exp(log_lo + (log_hi - log_lo) * i / SPECTRUM_BANDS) for i in range(SPECTRUM_BANDS + 1)]
+
+
+def spectrum_total(features) -> float:
+    total = 0.0
+    for index in range(SPECTRUM_BANDS):
+        total += float(getattr(features, f"spec_{index:02d}", 0.0) or 0.0)
+    return total
+
+
+def filter_edges(values: dict[str, float]) -> tuple[float, float]:
+    """The Hz span the rhythm is listening through."""
+
+    kind = int(round(float(values.get("filter_type", FILTER_HP))))
+    lo = float(values.get("filter_lo", 2000.0))
+    hi = float(values.get("filter_hi", SPECTRUM_HI))
+    if kind == FILTER_LP:
+        return SPECTRUM_LO, max(SPECTRUM_LO + 1.0, lo)
+    if kind == FILTER_BP:
+        start, end = sorted((lo, hi))
+        return start, max(start + 1.0, end)
+    return min(lo, SPECTRUM_HI - 1.0), SPECTRUM_HI
+
+
+def filter_share(features, values: dict[str, float]) -> float | None:
+    """Fraction of the 20 Hz–8 kHz energy inside the filter. None without a spectrum."""
+
+    if spectrum_total(features) <= 1e-8:
+        return None
+    lo, hi = filter_edges(values)
+    edges = spectrum_edges()
+    share = 0.0
+    for index in range(SPECTRUM_BANDS):
+        start, end = edges[index], edges[index + 1]
+        overlap = min(end, hi) - max(start, lo)
+        width = end - start
+        if overlap > 0.0 and width > 0.0:
+            share += float(getattr(features, f"spec_{index:02d}")) * (overlap / width)
+    return share
+
+
+def _legacy_filter(features, rhythm: str, level: float) -> bool:
+    """Older analyses have no spectrum. Keep the shipped band split for those."""
+
+    if rhythm == "broken":
+        return features.high_ratio >= level and features.high_ratio >= features.mid_ratio
+    if rhythm == "percussive":
+        return features.mid_ratio > features.high_ratio and features.mid_ratio >= level
+    return True
+
+
+def filter_passes(features, rhythm: str, values: dict[str, float]) -> bool:
+    if "filter" not in RHYTHM_SPECS[rhythm]:
+        return True
+    level = float(values.get("filter_level", RHYTHM_SPECS[rhythm]["filter"]["level"]))
+    share = filter_share(features, values)
+    if share is None:
+        return _legacy_filter(features, rhythm, level)
+    return share >= level
+
+
 def definition_matches(features, rhythm: str, values: dict[str, float]) -> bool:
     groups = group_results(features, rhythm, values)
     if not groups:
         return False
     matched = [ok for _name, ok, _rules in groups]
     if RHYTHM_SPECS[rhythm].get("match") == "any":
-        return any(matched)
-    return all(matched)
+        rules = any(matched)
+    else:
+        rules = all(matched)
+    return rules and filter_passes(features, rhythm, values)
 
 
 def rhythm_gates(features, presets: dict[str, dict[str, float]] | None = None) -> dict[str, bool]:
