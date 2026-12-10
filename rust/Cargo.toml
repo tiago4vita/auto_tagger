@@ -1,0 +1,19 @@
+[package]
+name = "auto_tagger"
+version = "0.1.0"
+edition = "2021"
+description = "Fast DJ vibe and rhythm tagger"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+eframe = "0.31"
+lofty = "0.22"
+rayon = "1"
+rfd = "0.15"
+rustfft = "6"
+serde_json = "1"
+symphonia = { version = "0.6", default-features = true, features = ["mp3", "aac", "aiff", "isomp4", "alac"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
