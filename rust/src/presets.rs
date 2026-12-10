@@ -222,10 +222,74 @@ fn definition_matches(features: &Features, spec: &RhythmSpec, values: &Values) -
     } else {
         group_ok.into_iter().all(|ok| ok)
     };
-    rules && filter_passes(features, spec, values)
+    rules && listen_passes(features, spec, values)
 }
 
-fn rule_passes(features: &Features, control: &Control, threshold: f64) -> bool {
+pub fn listen_share(features: &Features, values: &Values) -> Option<f64> {
+    filter_share(features, values)
+}
+
+pub fn group_matches(features: &Features, spec: &RhythmSpec, values: &Values) -> Vec<(&'static str, bool)> {
+    let mut names: Vec<&str> = Vec::new();
+    let mut ok: Vec<bool> = Vec::new();
+    for control in spec.controls {
+        let passed = rule_passes(features, control, values.get(control.key).copied().unwrap_or(control.default));
+        if let Some(index) = names.iter().position(|name| *name == control.group) {
+            ok[index] &= passed;
+        } else {
+            names.push(control.group);
+            ok.push(passed);
+        }
+    }
+    names.into_iter().zip(ok).collect()
+}
+
+pub fn poles(key: &str, feature: Option<Feat>) -> (&'static str, &'static str) {
+    if key == "bonus" {
+        return ("none", "boost");
+    }
+    if key.starts_with("pull_") {
+        return ("none", "hard");
+    }
+    match feature {
+        Some(Feat::BeatRegularity) => ("loose", "tight"),
+        Some(Feat::OnsetCrest) => ("soft", "sharp"),
+        Some(Feat::Swing) => ("straight", "swung"),
+        Some(Feat::Syncopation) => ("on-beat", "offbeat"),
+        Some(Feat::OnsetDensity) => ("sparse", "busy"),
+        Some(Feat::SubRatio) => ("dry", "heavy"),
+        Some(Feat::SubContinuity) => ("pulsed", "held"),
+        Some(Feat::BassOffbeat) => ("on-bar", "off-bar"),
+        Some(Feat::IoiEntropy) => ("clocked", "jagged"),
+        Some(Feat::HighRatio) => ("dim", "bright"),
+        Some(Feat::MidRatio) => ("body", "crack"),
+        Some(Feat::PercussiveRatio) => ("tonal", "struck"),
+        None => ("low", "high"),
+    }
+}
+
+pub fn link_id(key: &str, feature: Option<Feat>) -> &'static str {
+    if key == "filter_lo" || key == "filter_hi" {
+        return "filter_edge";
+    }
+    match feature {
+        Some(Feat::BeatRegularity) => "beat_regularity",
+        Some(Feat::OnsetCrest) => "onset_crest",
+        Some(Feat::Swing) => "swing",
+        Some(Feat::Syncopation) => "syncopation",
+        Some(Feat::OnsetDensity) => "onset_density",
+        Some(Feat::SubRatio) => "sub_ratio",
+        Some(Feat::SubContinuity) => "sub_continuity",
+        Some(Feat::BassOffbeat) => "bass_offbeat",
+        Some(Feat::IoiEntropy) => "ioi_entropy",
+        Some(Feat::HighRatio) => "high_ratio",
+        Some(Feat::MidRatio) => "mid_ratio",
+        Some(Feat::PercussiveRatio) => "percussive_ratio",
+        None => "",
+    }
+}
+
+pub fn rule_passes(features: &Features, control: &Control, threshold: f64) -> bool {
     let measured = features.get(control.feature);
     match control.op {
         Op::Ge => measured >= threshold,
@@ -235,7 +299,7 @@ fn rule_passes(features: &Features, control: &Control, threshold: f64) -> bool {
     }
 }
 
-fn filter_passes(features: &Features, spec: &RhythmSpec, values: &Values) -> bool {
+pub fn listen_passes(features: &Features, spec: &RhythmSpec, values: &Values) -> bool {
     let Some(filter) = &spec.filter else {
         return true;
     };

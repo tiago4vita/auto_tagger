@@ -12,7 +12,7 @@ pub const HOP: usize = 512;
 pub const N_FFT: usize = 2048;
 pub const LABEL_CLOSE: f64 = 0.10;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(dead_code)]
 pub enum Feat {
     BeatRegularity,
@@ -93,8 +93,12 @@ pub struct TrackResult {
     pub rhythm: String,
     pub existing_vibe: String,
     pub existing_rhythm: String,
+    #[allow(dead_code)]
     pub details: String,
     pub error: Option<String>,
+    pub features: Option<Features>,
+    pub vibe_scores: Vec<(String, f64)>,
+    pub rhythm_scores: Vec<(String, f64)>,
 }
 
 pub fn slice_bounds(duration: f64) -> (f64, f64) {

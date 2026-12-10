@@ -1,5 +1,6 @@
 //! Scan a folder and analyze tracks in parallel.
 
+use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -23,6 +24,30 @@ pub fn collect_audio(root: &Path) -> Vec<PathBuf> {
     walk(root, &mut files);
     files.sort();
     files
+}
+
+/// Audio files named directly, plus every audio file under a dropped folder.
+pub fn collect_inputs(paths: &[PathBuf]) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut seen = HashSet::new();
+    for item in paths {
+        if item.is_dir() {
+            for path in collect_audio(item) {
+                push_unique(&mut files, &mut seen, path);
+            }
+        } else if is_audio(item) {
+            push_unique(&mut files, &mut seen, item.clone());
+        }
+    }
+    files.sort();
+    files
+}
+
+fn push_unique(files: &mut Vec<PathBuf>, seen: &mut HashSet<String>, path: PathBuf) {
+    let key = path.to_string_lossy().to_lowercase();
+    if seen.insert(key) {
+        files.push(path);
+    }
 }
 
 fn walk(dir: &Path, files: &mut Vec<PathBuf>) {
@@ -69,6 +94,9 @@ pub fn analyze_path(path: &Path, presets: &Presets) -> TrackResult {
                 existing_rhythm,
                 details,
                 error: None,
+                features: Some(features),
+                vibe_scores,
+                rhythm_scores,
             }
         }
         Err(err) => TrackResult {
@@ -81,6 +109,9 @@ pub fn analyze_path(path: &Path, presets: &Presets) -> TrackResult {
             existing_rhythm,
             details: String::new(),
             error: Some(err),
+            features: None,
+            vibe_scores: Vec::new(),
+            rhythm_scores: Vec::new(),
         },
     }
 }
