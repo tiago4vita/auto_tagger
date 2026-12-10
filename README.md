@@ -37,6 +37,7 @@ The window always analyzes every track, including ones that already have Comment
 - **Workers** is how many tracks are analyzed at once. The default is 2. Each worker loads the audio libraries, and more than a couple at once can exhaust the Windows paging file. The run never starts more than 4.
 - **Analyze** predicts a vibe and a rhythm for every file. The **Was** column shows the labels already in the file.
 - Each row has **Write** or **Rewrite**. That button asks before changing that one file. Rewrite is for a track that already has a Comment or Grouping. The list colors vibe and rhythm from cool (chill, minimal) to hot (peak, percussive).
+- **Calibrate** is one preset per rhythm, laid out as a single module: knobs, short faders, and band rockers. The words at each end of a control are the two extremes of that measurement. Hover a control for what it means and how the selected track sits against it. The library list updates on the next Analyze. The numbers are saved in `rhythm_presets.json` next to the app. Reset restores one rhythm. The underlying score weights stay fixed.
 
 Drop a music folder onto the dashed area. The scan includes subfolders, then analysis starts. You can also paste a path or use **Browse**, then press **Analyze**.
 

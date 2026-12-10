@@ -12,6 +12,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 import auto_tagger
+import rhythm_presets
 
 BG = "#101318"
 SURFACE = "#181d27"
@@ -137,6 +138,11 @@ class AutoTaggerApp(tk.Frame):
         self.log_path: Path | None = None
         self.selected_key: str | None = None
         self.pending_results: list[auto_tagger.TrackResult] = []
+        self.presets = rhythm_presets.load_presets()
+        self.cal_rhythm = "driving"
+        self._cal_rows: dict[str, dict[str, dict]] = {}
+        self._cal_groups: dict[str, dict[str, tk.Label]] = {}
+        self._save_job: str | None = None
         del dry_run, overwrite
 
         self.path_var = tk.StringVar()
@@ -191,12 +197,49 @@ class AutoTaggerApp(tk.Frame):
             anchor="w",
         ).pack(fill="x", padx=22)
 
-        self.drop = tk.Canvas(self, height=92, bg=SURFACE, highlightthickness=0, bd=0)
+        nav = tk.Frame(self, bg=BG)
+        nav.pack(fill="x", padx=22, pady=(2, 0))
+        self.library_button = tk.Button(
+            nav,
+            text="Library",
+            command=lambda: self._show_view("library"),
+            bg=SURFACE_2,
+            fg=TEXT,
+            activebackground=SELECT,
+            activeforeground=TEXT,
+            relief="flat",
+            bd=0,
+            padx=14,
+            pady=6,
+            font=(self.font_family, 10, "bold"),
+            cursor="hand2",
+        )
+        self.library_button.pack(side="left")
+        self.calibrate_button = tk.Button(
+            nav,
+            text="Calibrate",
+            command=lambda: self._show_view("calibrate"),
+            bg=BG,
+            fg=MUTED,
+            activebackground=SELECT,
+            activeforeground=TEXT,
+            relief="flat",
+            bd=0,
+            padx=14,
+            pady=6,
+            font=(self.font_family, 10),
+            cursor="hand2",
+        )
+        self.calibrate_button.pack(side="left", padx=(6, 0))
+
+        self.library = tk.Frame(self, bg=BG)
+        self.library.pack(fill="both", expand=True)
+        self.drop = tk.Canvas(self.library, height=92, bg=SURFACE, highlightthickness=0, bd=0)
         self.drop.pack(fill="x", padx=22, pady=(12, 8))
         self.drop.bind("<Configure>", self._draw_drop)
         self.drop.bind("<Button-1>", lambda _event: self.browse())
 
-        path_row = tk.Frame(self, bg=BG)
+        path_row = tk.Frame(self.library, bg=BG)
         path_row.pack(fill="x", padx=22, pady=(0, 8))
         self.path_entry = tk.Entry(
             path_row,
@@ -216,7 +259,7 @@ class AutoTaggerApp(tk.Frame):
         self.help_button = self._button(path_row, "Labels", self.show_labels, primary=False)
         self.help_button.pack(side="left", padx=(8, 0))
 
-        actions = tk.Frame(self, bg=BG)
+        actions = tk.Frame(self.library, bg=BG)
         actions.pack(fill="x", padx=22, pady=(0, 8))
         self.run_button = self._button(actions, "Analyze", self.start, primary=True)
         self.run_button.pack(side="left")
@@ -230,7 +273,7 @@ class AutoTaggerApp(tk.Frame):
         self.log_button.pack(side="left", padx=(8, 0))
         self.log_button.configure(state="disabled")
 
-        progress_row = tk.Frame(self, bg=BG)
+        progress_row = tk.Frame(self.library, bg=BG)
         progress_row.pack(fill="x", padx=22, pady=(0, 8))
         self.progress = ttk.Progressbar(
             progress_row,
@@ -240,7 +283,7 @@ class AutoTaggerApp(tk.Frame):
         )
         self.progress.pack(fill="x")
 
-        table_wrap = tk.Frame(self, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
+        table_wrap = tk.Frame(self.library, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
         table_wrap.pack(fill="both", expand=True, padx=22, pady=(0, 8))
         header = tk.Frame(table_wrap, bg=SURFACE_2)
         header.pack(fill="x")
@@ -280,7 +323,7 @@ class AutoTaggerApp(tk.Frame):
         self.list_canvas.bind("<Enter>", lambda _e: self.list_canvas.bind_all("<MouseWheel>", self._on_list_wheel))
         self.list_canvas.bind("<Leave>", lambda _e: self.list_canvas.unbind_all("<MouseWheel>"))
 
-        details_wrap = tk.Frame(self, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
+        details_wrap = tk.Frame(self.library, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
         details_wrap.pack(fill="x", padx=22, pady=(0, 8))
         self.details = tk.Text(
             details_wrap,
@@ -303,7 +346,7 @@ class AutoTaggerApp(tk.Frame):
         self._set_details_plain("Select a track to see the scores and the measurements behind the labels.")
         self.details.bind("<Key>", self._readonly_key)
 
-        footer = tk.Frame(self, bg=BG)
+        footer = tk.Frame(self.library, bg=BG)
         footer.pack(fill="x", padx=22, pady=(0, 14))
         tk.Label(
             footer,
@@ -317,6 +360,7 @@ class AutoTaggerApp(tk.Frame):
         self._register_drop()
         if self.dnd_factory is None:
             self.status_var.set("Drag and drop is unavailable. Use Browse, then Analyze. Install tkinterdnd2 to drop folders.")
+        self._build_calibrate()
 
     def _configure_detail_tags(self) -> None:
         mono = ("Consolas", 10)
@@ -510,7 +554,14 @@ class AutoTaggerApp(tk.Frame):
         )
         thread = threading.Thread(
             target=self._run_worker,
-            args=(files, roots, dry_run, overwrite, workers),
+            args=(
+                files,
+                roots,
+                dry_run,
+                overwrite,
+                workers,
+                rhythm_presets.normalize_presets(self.presets),
+            ),
             daemon=False,
         )
         thread.start()
@@ -522,6 +573,7 @@ class AutoTaggerApp(tk.Frame):
         dry_run: bool,
         overwrite: bool,
         workers: int,
+        presets: dict,
     ) -> None:
         def on_progress(result, done: int, total: int) -> None:
             auto_tagger.apply_display_names([result], roots)
@@ -536,6 +588,7 @@ class AutoTaggerApp(tk.Frame):
                 on_progress=on_progress,
                 cancel_event=self.cancel_event,
                 log_path=self.log_path,
+                rhythm_presets=presets,
             )
             auto_tagger.apply_display_names(results, roots)
             results.sort(key=lambda item: item.track.lower())
@@ -807,6 +860,7 @@ class AutoTaggerApp(tk.Frame):
         result = self.results_by_id.get(key)
         if result is not None:
             self._show_result(result)
+        self._refresh_calibrate()
 
     def _show_result(self, result: auto_tagger.TrackResult) -> None:
         self.details.configure(state="normal")
@@ -919,6 +973,389 @@ class AutoTaggerApp(tk.Frame):
                 continue
             writable = bool(result.vibe and result.rhythm and result.status != auto_tagger.STATUS_ERROR)
             button.configure(state="disabled" if busy or not writable else "normal")
+
+    def _show_view(self, name: str) -> None:
+        if name == "calibrate":
+            self.library.pack_forget()
+            self.calibrate.pack(fill="both", expand=True)
+            self.library_button.configure(bg=BG, fg=MUTED, font=(self.font_family, 10))
+            self.calibrate_button.configure(bg=SURFACE_2, fg=TEXT, font=(self.font_family, 10, "bold"))
+            self._refresh_calibrate()
+            return
+        self.calibrate.pack_forget()
+        self.library.pack(fill="both", expand=True)
+        self.calibrate_button.configure(bg=BG, fg=MUTED, font=(self.font_family, 10))
+        self.library_button.configure(bg=SURFACE_2, fg=TEXT, font=(self.font_family, 10, "bold"))
+
+    def _build_calibrate(self) -> None:
+        self.calibrate = tk.Frame(self, bg=BG)
+        bar = tk.Frame(self.calibrate, bg=BG)
+        bar.pack(fill="x", padx=16, pady=(8, 0))
+        self.cal_buttons: dict[str, tk.Button] = {}
+        for rhythm, _help in RHYTHM_HELP:
+            button = tk.Button(
+                bar,
+                text=rhythm,
+                command=lambda chosen=rhythm: self._show_rhythm(chosen),
+                bg=SURFACE,
+                fg=RHYTHM_COLOR[rhythm],
+                activebackground=SELECT,
+                activeforeground=RHYTHM_COLOR[rhythm],
+                relief="flat",
+                bd=0,
+                padx=10,
+                pady=4,
+                font=(self.font_family, 10, "bold"),
+                cursor="hand2",
+            )
+            button.pack(side="left", padx=(0, 4))
+            self.cal_buttons[rhythm] = button
+            self._bind_hover(button, lambda chosen=rhythm: rhythm_presets.RHYTHM_SPECS[chosen]["blurb"])
+        self.cal_preview = tk.Label(bar, text="", bg=BG, fg=MUTED, anchor="w", font=(self.font_family, 10, "bold"))
+        self.cal_preview.pack(side="left", padx=(10, 8), fill="x", expand=True)
+        reset = tk.Button(
+            bar,
+            text="reset",
+            command=self._reset_rhythm,
+            bg=SURFACE_2,
+            fg=MUTED,
+            activebackground=SELECT,
+            activeforeground=TEXT,
+            relief="flat",
+            bd=0,
+            padx=10,
+            pady=4,
+            font=(self.font_family, 9),
+            cursor="hand2",
+        )
+        reset.pack(side="right")
+        self._bind_hover(reset, lambda: "Put this rhythm back to the numbers it shipped with.")
+
+        self.cal_face = tk.Frame(self.calibrate, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
+        self.cal_face.pack(fill="x", padx=16, pady=(8, 4))
+        self.cal_pages: dict[str, tk.Frame] = {}
+        for rhythm, _help in RHYTHM_HELP:
+            page = tk.Frame(self.cal_face, bg=SURFACE)
+            self._build_rhythm_page(page, rhythm)
+            self.cal_pages[rhythm] = page
+
+        self.cal_lcd = tk.Label(
+            self.calibrate,
+            text="",
+            bg=BG,
+            fg=MUTED,
+            anchor="w",
+            justify="left",
+            height=2,
+            font=("Consolas", 9),
+        )
+        self.cal_lcd.pack(fill="x", padx=18, pady=(2, 8))
+        self._show_rhythm("driving")
+
+    def _build_rhythm_page(self, page: tk.Frame, rhythm: str) -> None:
+        spec = rhythm_presets.RHYTHM_SPECS[rhythm]
+        self._cal_rows[rhythm] = {}
+        self._cal_groups[rhythm] = {}
+        color = RHYTHM_COLOR[rhythm]
+        tk.Frame(page, bg=color, width=3).pack(side="left", fill="y")
+        body = tk.Frame(page, bg=SURFACE)
+        body.pack(side="left", fill="both", expand=True, padx=8, pady=6)
+
+        groups: list[tuple[str, list[dict]]] = []
+        for control in spec["controls"]:
+            name = control.get("group") or rhythm
+            if not groups or groups[-1][0] != name:
+                groups.append((name, []))
+            groups[-1][1].append(control)
+        gain = [dict(spec["bonus"], key="bonus", label="boost")]
+        for pull in spec["pulls"]:
+            gain.append(dict(pull, label=pull["key"].removeprefix("pull_")))
+        groups.append(("output", gain))
+
+        for name, controls in groups:
+            strip = tk.Frame(body, bg=SURFACE)
+            strip.pack(fill="x", pady=1)
+            head = tk.Frame(strip, bg=SURFACE)
+            head.pack(fill="x")
+            led = tk.Canvas(head, width=8, height=8, bg=SURFACE, highlightthickness=0, bd=0)
+            led.pack(side="left", padx=(2, 6), pady=2)
+            title = tk.Label(head, text=name.upper(), bg=SURFACE, fg=color, font=(self.font_family, 8, "bold"))
+            title.pack(side="left")
+            self._cal_groups[rhythm][name] = led
+            match = "either path can match" if spec.get("match") == "any" and name != "output" else "every control in this strip must match"
+            if name == "output":
+                match = "Points added when the strip matches. Pulls take points off the named rhythm."
+            self._bind_hover(head, lambda text=f"{name}. {match}": text)
+            self._bind_hover(title, lambda text=f"{name}. {match}": text)
+            row = tk.Frame(strip, bg=SURFACE)
+            row.pack(fill="x")
+            for control in controls:
+                self._add_mod(row, rhythm, control)
+
+    def _add_mod(self, row: tk.Frame, rhythm: str, spec: dict) -> None:
+        key = spec["key"]
+        kind = self._mod_kind(spec, key)
+        low, high = rhythm_presets.poles_for(spec, key)
+        block = tk.Frame(row, bg=SURFACE)
+        block.pack(side="left", padx=3, pady=0)
+        name = tk.Label(
+            block,
+            text=spec.get("label", key),
+            bg=SURFACE,
+            fg=TEXT,
+            anchor="center",
+            justify="center",
+            wraplength=96,
+            font=(self.font_family, 8),
+        )
+        name.pack(fill="x")
+        canvas = tk.Canvas(block, width=100, height=58, bg=SURFACE, highlightthickness=0, bd=0, cursor="hand2")
+        canvas.pack()
+        axis = tk.Frame(block, bg=SURFACE)
+        axis.pack(fill="x", padx=2)
+        low_label = tk.Label(axis, text=low, bg=SURFACE, fg=MUTED, font=(self.font_family, 7))
+        low_label.pack(side="left")
+        tk.Frame(axis, height=1, bg=BORDER).pack(side="left", fill="x", expand=True, padx=3, pady=7)
+        high_label = tk.Label(axis, text=high, bg=SURFACE, fg=MUTED, font=(self.font_family, 7))
+        high_label.pack(side="right")
+        value = tk.Label(block, text="", bg=SURFACE, fg=ACCENT, font=("Consolas", 8))
+        value.pack()
+        row_info = {"spec": spec, "kind": kind, "canvas": canvas, "value": value, "low": low, "high": high}
+        self._cal_rows[rhythm][key] = row_info
+        for widget in (block, name, canvas, axis, low_label, high_label, value):
+            self._bind_hover(widget, lambda chosen=rhythm, field=key: self._hover_line(chosen, field))
+        canvas.bind("<ButtonPress-1>", lambda event, chosen=rhythm, field=key: self._mod_press(event, chosen, field))
+        canvas.bind("<B1-Motion>", self._mod_drag)
+        canvas.bind("<ButtonRelease-1>", lambda _event: setattr(self, "_mod_drag_state", None))
+        canvas.bind("<MouseWheel>", lambda event, chosen=rhythm, field=key: self._mod_wheel(event, chosen, field))
+
+    def _mod_kind(self, spec: dict, key: str) -> str:
+        if key == "bonus" or key.startswith("pull_") or spec.get("feature") in {"onset_density", "onset_crest"}:
+            return "fader"
+        if spec.get("other") or float(spec["lo"]) < 0 < float(spec["hi"]):
+            return "rocker"
+        return "knob"
+
+    def _bind_hover(self, widget: tk.Misc, text_of) -> None:
+        widget.bind("<Enter>", lambda _event, source=text_of: self.cal_lcd.configure(text=source(), fg=TEXT))
+        widget.bind("<Leave>", lambda _event: self.cal_lcd.configure(text="", fg=MUTED))
+
+    def _hover_line(self, rhythm: str, key: str) -> str:
+        row = self._cal_rows[rhythm][key]
+        spec = row["spec"]
+        value = self.presets[rhythm][key]
+        shown = self._format_preset(spec, value)
+        line = f"{spec.get('label', key)}    {row['low']}  →  {row['high']}    {shown}"
+        help_text = spec.get("help", "")
+        if help_text:
+            line += f"    {help_text}"
+        measured = row.get("measured")
+        if measured is not None and spec.get("feature"):
+            mark = "pass" if row.get("ok") else "miss"
+            line += f"    Track {measured:.2f}, needs {self._op_symbol(spec)} {shown}, {mark}."
+        elif key == "bonus":
+            line += "    Added only when this rhythm matches."
+        elif key.startswith("pull_"):
+            line += "    Taken off that rhythm when this one matches."
+        return line
+
+    def _mod_press(self, event, rhythm: str, key: str) -> None:
+        self._mod_drag_state = (rhythm, key, event.x_root, event.y_root, self.presets[rhythm][key])
+
+    def _mod_drag(self, event) -> None:
+        state = getattr(self, "_mod_drag_state", None)
+        if not state:
+            return
+        rhythm, key, x0, y0, start = state
+        spec = self._cal_rows[rhythm][key]["spec"]
+        span = float(spec["hi"]) - float(spec["lo"]) or 1.0
+        if self._cal_rows[rhythm][key]["kind"] == "rocker":
+            delta = (event.x_root - x0) / 110.0 * span
+        else:
+            delta = (y0 - event.y_root) / 110.0 * span
+        self._on_cal_change(rhythm, key, start + delta, spec)
+
+    def _mod_wheel(self, event, rhythm: str, key: str):
+        spec = self._cal_rows[rhythm][key]["spec"]
+        step = self._slider_step(spec)
+        direction = 1 if event.delta > 0 else -1
+        self._on_cal_change(rhythm, key, self.presets[rhythm][key] + direction * step, spec)
+        return "break"
+
+    def _show_rhythm(self, rhythm: str) -> None:
+        self.cal_rhythm = rhythm
+        for name, button in self.cal_buttons.items():
+            button.configure(bg=SELECT if name == rhythm else SURFACE)
+        for name, page in self.cal_pages.items():
+            if name == rhythm:
+                page.pack(fill="x")
+            else:
+                page.pack_forget()
+        self._refresh_calibrate()
+
+    def _on_cal_change(self, rhythm: str, key: str, raw, spec: dict) -> None:
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            return
+        step = self._slider_step(spec)
+        value = float(spec["lo"]) + round((value - float(spec["lo"])) / step) * step
+        value = min(float(spec["hi"]), max(float(spec["lo"]), value))
+        self.presets[rhythm][key] = value
+        if self._save_job is not None:
+            self.after_cancel(self._save_job)
+        self._save_job = self.after(200, self._save_presets)
+        if rhythm == self.cal_rhythm:
+            self._refresh_calibrate()
+
+    def _save_presets(self) -> None:
+        self._save_job = None
+        rhythm_presets.save_presets(self.presets)
+
+    def _reset_rhythm(self) -> None:
+        rhythm = self.cal_rhythm
+        self.presets[rhythm] = dict(rhythm_presets.default_presets()[rhythm])
+        self._save_presets()
+        self._refresh_calibrate()
+
+    def _refresh_calibrate(self) -> None:
+        if not hasattr(self, "cal_preview") or getattr(self, "_refreshing", False):
+            return
+        self._refreshing = True
+        try:
+            self._refresh_calibrate_body()
+        finally:
+            self._refreshing = False
+
+    def _refresh_calibrate_body(self) -> None:
+        rhythm = self.cal_rhythm
+        features, result = self._selected_features()
+        if features is None or result is None:
+            self.cal_preview.configure(text="no track", fg=MUTED)
+        else:
+            chosen, scores = auto_tagger.classify_rhythm(features, self.presets)
+            self.cal_preview.configure(
+                text=f"{result.track}  →  {chosen}  {scores[chosen]:.2f}",
+                fg=RHYTHM_COLOR.get(chosen, TEXT),
+            )
+        groups = rhythm_presets.group_results(features, rhythm, self.presets[rhythm]) if features is not None else []
+        passed = {name: ok for name, ok, _group in groups}
+        rule_ok = {control["key"]: ok for _name, _group_ok, rules in groups for control, ok in rules}
+        rhythm_on = rhythm_presets.rhythm_gates(features, self.presets).get(rhythm, False) if features is not None else False
+        for name, led in self._cal_groups[rhythm].items():
+            if name == "output":
+                color = OK if rhythm_on else BORDER
+            elif features is None:
+                color = BORDER
+            else:
+                color = OK if passed.get(name) else WARN
+            self._paint_led(led, color)
+        for key, row in self._cal_rows[rhythm].items():
+            spec = row["spec"]
+            value = self.presets[rhythm][key]
+            measured = rhythm_presets.measured_value(features, spec) if features is not None and spec.get("feature") else None
+            ok = rule_ok.get(key)
+            if key == "bonus" or key.startswith("pull_"):
+                ok = rhythm_on if features is not None else None
+            row["measured"] = measured
+            row["ok"] = ok
+            row["value"].configure(text=self._format_preset(spec, value))
+            self._paint_mod(row["canvas"], row["kind"], spec, value, measured, ok)
+
+    def _paint_led(self, canvas: tk.Canvas, color: str) -> None:
+        canvas.delete("all")
+        canvas.create_oval(1, 1, 7, 7, fill=color, outline="")
+
+    def _paint_mod(self, canvas: tk.Canvas, kind: str, spec: dict, value: float, measured: float | None, ok: bool | None) -> None:
+        canvas.delete("all")
+        lo = float(spec["lo"])
+        hi = float(spec["hi"])
+        span = hi - lo or 1.0
+
+        def frac(raw: float) -> float:
+            return max(0.0, min(1.0, (raw - lo) / span))
+
+        if kind == "knob":
+            self._paint_knob(canvas, spec, frac(value), None if measured is None else frac(measured), ok)
+        elif kind == "rocker":
+            self._paint_rocker(canvas, frac(value), None if measured is None else frac(measured), ok)
+        else:
+            self._paint_fader(canvas, frac(value), None if measured is None else frac(measured), ok)
+
+    def _paint_knob(self, canvas: tk.Canvas, spec: dict, unit: float, measured: float | None, ok: bool | None) -> None:
+        import math
+
+        cx, cy, radius = 50, 29, 18
+        canvas.create_oval(cx - 24, cy - 24, cx + 24, cy + 24, fill=SURFACE_2, outline=BORDER)
+        canvas.create_arc(cx - radius, cy - radius, cx + radius, cy + radius, start=225, extent=-270, style="arc", outline=BORDER, width=3)
+        if "op" in spec:
+            higher = spec["op"] in {">=", ">", "ge_feature"}
+            if higher:
+                canvas.create_arc(
+                    cx - radius, cy - radius, cx + radius, cy + radius,
+                    start=225 - unit * 270, extent=-(1 - unit) * 270, style="arc", outline="#1e3d34", width=3,
+                )
+            else:
+                canvas.create_arc(
+                    cx - radius, cy - radius, cx + radius, cy + radius,
+                    start=225, extent=-unit * 270, style="arc", outline="#1e3d34", width=3,
+                )
+        angle = math.radians(225 - unit * 270)
+        canvas.create_line(cx, cy, cx + math.cos(angle) * (radius - 2), cy - math.sin(angle) * (radius - 2), fill=ACCENT, width=2)
+        canvas.create_oval(cx - 4, cy - 4, cx + 4, cy + 4, fill=BG, outline=ACCENT)
+        if measured is None:
+            return
+        mark = math.radians(225 - measured * 270)
+        x = cx + math.cos(mark) * (radius + 5)
+        y = cy - math.sin(mark) * (radius + 5)
+        color = OK if ok else WARN
+        canvas.create_oval(x - 3, y - 3, x + 3, y + 3, fill=color, outline="")
+
+    def _paint_fader(self, canvas: tk.Canvas, unit: float, measured: float | None, ok: bool | None) -> None:
+        x, top, bottom = 50, 6, 52
+        canvas.create_line(x, top, x, bottom, fill=BORDER, width=4, capstyle="round")
+        if measured is not None:
+            mark = bottom - measured * (bottom - top)
+            canvas.create_line(x - 10, mark, x + 10, mark, fill=OK if ok else WARN, width=2)
+        cap = bottom - unit * (bottom - top)
+        canvas.create_rectangle(x - 9, cap - 5, x + 9, cap + 5, fill=ACCENT, outline=BG)
+
+    def _paint_rocker(self, canvas: tk.Canvas, unit: float, measured: float | None, ok: bool | None) -> None:
+        left, right, y = 6, 94, 29
+        canvas.create_line(left, y, right, y, fill=BORDER, width=4, capstyle="round")
+        center = (left + right) / 2
+        canvas.create_line(center, y - 7, center, y + 7, fill=MUTED, width=1)
+        if measured is not None:
+            mark = left + measured * (right - left)
+            color = OK if ok else WARN
+            canvas.create_oval(mark - 3, y - 3, mark + 3, y + 3, fill=color, outline="")
+        thumb = left + unit * (right - left)
+        canvas.create_rectangle(thumb - 4, y - 9, thumb + 4, y + 9, fill=ACCENT, outline=BG)
+
+    def _selected_features(self):
+        result = self.results_by_id.get(self.selected_key) if self.selected_key else None
+        if result is None or not result.measurements:
+            return None, result
+        try:
+            return auto_tagger.Features(**result.measurements), result
+        except TypeError:
+            return None, result
+
+    @staticmethod
+    def _format_preset(spec: dict, value: float) -> str:
+        return f"{value:.{int(spec['digits'])}f}"
+
+    @staticmethod
+    def _slider_step(spec: dict) -> float:
+        if int(spec["digits"]) <= 1:
+            return 0.1
+        if float(spec["hi"]) - float(spec["lo"]) <= 1.5:
+            return 0.01
+        return 0.05
+
+    @staticmethod
+    def _op_symbol(control: dict) -> str:
+        return {">=": "≥", ">": ">", "<=": "≤", "<": "<", "ge_feature": "≥"}.get(control["op"], control["op"])
 
 
 def _key(result: auto_tagger.TrackResult) -> str:

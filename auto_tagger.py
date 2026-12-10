@@ -5,8 +5,8 @@ Vibe is written to the Comment field. Rhythm is written to Grouping and to a
 Comment 2 frame, which is what Traktor Pro 4 can show in the browser.
 
 Analysis always uses the same window: 60 seconds of mono audio at 22050 Hz,
-starting at 35% of the track. Classification is a fixed scoring table, so the
-same file always gets the same labels.
+starting at 35% of the track. Vibe scores are a fixed table. Rhythm scores use
+that table plus the per-rhythm preset in rhythm_presets.py.
 """
 
 from __future__ import annotations
@@ -26,8 +26,10 @@ import warnings
 from collections import deque
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
+
+from rhythm_presets import normalize_presets, rhythm_gates
 
 
 def _limit_numeric_threads() -> None:
@@ -142,6 +144,7 @@ class TrackResult:
     existing_rhythm: str = ""
     vibe_scores: dict[str, float] = field(default_factory=dict)
     rhythm_scores: dict[str, float] = field(default_factory=dict)
+    measurements: dict[str, float] = field(default_factory=dict)
     status: str = STATUS_ERROR
     message: str = ""
     details: str = ""
@@ -289,13 +292,15 @@ def preview_csv_path(root: Path) -> Path:
 def process_one(task: tuple) -> TrackResult:
     """Analyze one file and, unless this is a dry run, write its tags.
 
-    The tuple is `(path, dry_run, overwrite)` or `(path, dry_run, overwrite, lite)`.
-    `lite` reads a 15 second slice after a memory failure. The pool pickles this
-    function into each worker.
+    The tuple is `(path, dry_run, overwrite)`, with an optional `lite` flag and
+    an optional rhythm-preset dict. `lite` reads a 15 second slice after a
+    memory failure. The preset is pickled with the task so a worker uses the
+    same numbers as the window. The pool pickles this function into each worker.
     """
 
     path_str, dry_run, overwrite = task[0], bool(task[1]), bool(task[2])
     lite = bool(task[3]) if len(task) > 3 else False
+    rhythm_presets = task[4] if len(task) > 4 else None
     path = Path(path_str)
     result = TrackResult(path=str(path), track=path.name)
     LOGGER.info("start %s lite=%s", path, lite)
@@ -310,12 +315,13 @@ def process_one(task: tuple) -> TrackResult:
         features = extract_features(samples, SAMPLE_RATE)
         del samples
         vibe, vibe_scores = classify_vibe(features)
-        rhythm, rhythm_scores = classify_rhythm(features)
+        rhythm, rhythm_scores = classify_rhythm(features, rhythm_presets)
         result.bpm = features.bpm if features.bpm > 0 else None
         result.vibe = vibe
         result.rhythm = rhythm
         result.vibe_scores = dict(vibe_scores)
         result.rhythm_scores = dict(rhythm_scores)
+        result.measurements = {item.name: float(getattr(features, item.name)) for item in fields(Features)}
         result.details = describe_features(features, vibe, rhythm, vibe_scores, rhythm_scores)
         if result.existing_vibe or result.existing_rhythm:
             result.details = (
@@ -395,6 +401,7 @@ def run_batch(
     on_progress=None,
     cancel_event=None,
     log_path: Path | None = None,
+    rhythm_presets: dict | None = None,
 ) -> list[TrackResult]:
     """Analyze files through a small queue.
 
@@ -488,6 +495,7 @@ def run_batch(
                     dry_run=dry_run,
                     overwrite=overwrite,
                     lite=False,
+                    rhythm_presets=rhythm_presets,
                     cancel_event=cancel_event,
                     emit=emit,
                     hold_for_retry=hold_for_retry,
@@ -498,6 +506,7 @@ def run_batch(
                 worker_count=worker_count,
                 dry_run=dry_run,
                 overwrite=overwrite,
+                rhythm_presets=rhythm_presets,
                 log_path=destination,
                 cancel_event=cancel_event,
                 emit=emit,
@@ -522,6 +531,7 @@ def run_batch(
                 dry_run=dry_run,
                 overwrite=overwrite,
                 lite=True,
+                rhythm_presets=rhythm_presets,
                 cancel_event=cancel_event,
                 emit=emit,
                 hold_for_retry=hold_for_retry,
@@ -557,6 +567,7 @@ def _drain_with_pool(
     worker_count: int,
     dry_run: bool,
     overwrite: bool,
+    rhythm_presets: dict | None,
     log_path: Path,
     cancel_event,
     emit,
@@ -581,7 +592,9 @@ def _drain_with_pool(
                 break
             while remaining and len(inflight) < worker_count:
                 path = remaining.popleft()
-                future = executor.submit(process_one, (str(path), dry_run, overwrite, False))
+                future = executor.submit(
+                    process_one, (str(path), dry_run, overwrite, False, rhythm_presets)
+                )
                 inflight[future] = path
             if not inflight:
                 break
@@ -643,6 +656,7 @@ def _drain_in_process(
     dry_run: bool,
     overwrite: bool,
     lite: bool,
+    rhythm_presets: dict | None,
     cancel_event,
     emit,
     hold_for_retry,
@@ -656,7 +670,7 @@ def _drain_in_process(
         path = remaining.popleft()
         gc.collect()
         LOGGER.info("in-process %s lite=%s", path.name, lite)
-        result = process_one((str(path), dry_run, overwrite, lite))
+        result = process_one((str(path), dry_run, overwrite, lite, rhythm_presets))
         if result.status == STATUS_ERROR and _is_retryable(result.message) and not lite:
             hold_for_retry(path, result.message)
         else:
@@ -1078,37 +1092,15 @@ def classify_vibe(features: Features) -> tuple[str, dict[str, float]]:
     return _choose(scores, VIBE_TIEBREAK), scores
 
 
-def classify_rhythm(features: Features) -> tuple[str, dict[str, float]]:
+def classify_rhythm(
+    features: Features, presets: dict | None = None
+) -> tuple[str, dict[str, float]]:
     """Pick exactly one rhythm. Highest score wins; ties follow RHYTHM_TIEBREAK.
 
-    The six labels are patterns, not genres. A clear 4/4 with defined kick peaks
-    and a kick-locked bass stays driving. Once the sub is most of the spectrum
-    and it keeps rolling, the label is rolling. Broken and percussive are split
-    by band: amen-style crack lives above 2 kHz, tropical drum body lives between
-    200 Hz and 2 kHz.
-
-    Gates:
-
-    - driving: regularity >= 0.55, onset crest >= 2.2 (defined peaks), swing < 0.35,
-      syncopation <= 0.45, onset density 1.0..5.5 /s, sub-bass ratio from 0.10 up to
-      0.40, and sub continuity below 0.82. A sub that keeps rolling is not a kick
-      locked to the grid. Crest is multiplied by regularity.
-    - rolling: sub-bass ratio >= 0.18, sub continuity >= 0.82 (the sub rolls under
-      the drums), regularity >= 0.60, swing < 0.40. Real mixes rarely put 40% of
-      the spectrum in the sub; continuity is the roll. Skipped when bouncy or
-      broken already matched.
-    - bouncy: sub-bass ratio >= 0.12, regularity >= 0.35, and either a clear swing
-      (index >= 0.40) or a hat-diluted swing (index >= 0.24) on a loose grid
-      (regularity <= 0.63, at least 4 onsets per second). Pulls points off
-      driving and rolling.
-    - broken: either amen-style (crest >= 2.0, regularity <= 0.62, inter-onset
-      entropy >= 0.45, 2–8 kHz share at least the 200–2000 Hz share) or a tight
-      repeating high-band cell (high band leads, crest >= 3.95, regularity >= 0.72,
-      inter-onset entropy between 0.18 and 0.34, swing between 0.15 and 0.40).
-      A pure metronome click is not that cell. Pulls points off driving.
-    - minimal: onset density <= 1.6 /s and onset crest >= 2.0 (few hits, each one clear).
-    - percussive: mid share above the high share, onset density >= 3.0 /s,
-      percussive ratio >= 0.35. Skipped when the broken gate matched.
+    The six labels are patterns, not genres. Base scores stay fixed. The preset
+    for each rhythm decides which measurements count as a match and how many
+    points that match is worth. Rolling steps aside when driving, bouncy, or
+    broken already match. Percussive steps aside when broken matches.
     """
 
     scaled = _scale(features)
@@ -1151,75 +1143,18 @@ def classify_rhythm(features: Features) -> tuple[str, dict[str, float]]:
             + 0.50 * (1.0 - scaled.high_share)
         ),
     }
-    driving_gate = (
-        features.beat_regularity >= 0.55
-        and features.onset_crest >= 2.2
-        and features.swing < 0.35
-        and features.syncopation <= 0.45
-        and 1.0 <= features.onset_density <= 5.5
-        and 0.10 <= features.sub_ratio < 0.40
-        and features.sub_continuity < 0.82
-    )
-    bouncy_gate = (
-        features.sub_ratio >= 0.12
-        and features.beat_regularity >= 0.35
-        and (
-            features.swing >= 0.40
-            or (
-                features.swing >= 0.24
-                and features.beat_regularity <= 0.63
-                and features.onset_density >= 4.0
-            )
-        )
-    )
-    broken_loose = (
-        features.onset_crest >= 2.0
-        and features.beat_regularity <= 0.62
-        and features.ioi_entropy >= 0.45
-        and features.high_ratio >= features.mid_ratio
-        and features.high_ratio >= 0.08
-    )
-    broken_cell = (
-        features.high_ratio >= features.mid_ratio
-        and features.onset_crest >= 3.95
-        and features.beat_regularity >= 0.72
-        and 0.18 <= features.ioi_entropy <= 0.34
-        and 0.15 <= features.swing < 0.40
-    )
-    broken_gate = broken_loose or broken_cell
-    rolling_gate = (
-        features.sub_ratio >= 0.18
-        and features.sub_continuity >= 0.82
-        and features.beat_regularity >= 0.60
-        and features.swing < 0.40
-        and not driving_gate
-        and not bouncy_gate
-        and not broken_gate
-    )
-    minimal_gate = features.onset_density <= 1.6 and features.onset_crest >= 2.0
-    percussive_gate = (
-        features.mid_ratio > features.high_ratio
-        and features.onset_density >= 3.0
-        and features.percussive_ratio >= 0.35
-        and not broken_gate
-    )
-    if driving_gate:
-        scores["driving"] += 1.15
-    if rolling_gate:
-        scores["rolling"] += 2.20
-    if bouncy_gate:
-        scores["bouncy"] += 2.20
-        scores["driving"] -= 1.20
-        scores["rolling"] -= 0.80
-    if broken_gate:
-        scores["broken"] += 2.30
-        scores["driving"] -= 1.00
-        scores["rolling"] -= 0.80
-        scores["percussive"] -= 0.60
-    if minimal_gate:
-        scores["minimal"] += 1.40
-    if percussive_gate:
-        scores["percussive"] += 1.50
+    values = normalize_presets(presets)
+    gates = rhythm_gates(features, values)
+    for rhythm, matched in gates.items():
+        if not matched:
+            continue
+        scores[rhythm] += float(values[rhythm]["bonus"])
+        for key, amount in values[rhythm].items():
+            if not key.startswith("pull_"):
+                continue
+            target = key.removeprefix("pull_")
+            if target in scores:
+                scores[target] -= float(amount)
     return _choose(scores, RHYTHM_TIEBREAK), scores
 
 
