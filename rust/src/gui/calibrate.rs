@@ -37,14 +37,14 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui) {
                 app.reclassify();
             }
         }
-        ui.label(RichText::new("Ctrl+Z undoes a move").color(Color32::from_rgb(0x93, 0xa0, 0xb5)));
+        ui.label(RichText::new("Ctrl+Z undoes a move").color(app.look.muted()));
     });
 
     let rhythm_name = app.cal_rhythm.clone();
     let Some(spec) = presets::specs().iter().find(|spec| spec.name == rhythm_name) else {
         return;
     };
-    ui.label(RichText::new(spec.blurb).color(Color32::from_rgb(0x93, 0xa0, 0xb5)));
+    ui.label(RichText::new(spec.blurb).color(app.look.muted()));
     if let Some(name) = &song_label {
         let rhythm = song_rhythm.unwrap_or_default();
         ui.horizontal(|ui| {
@@ -53,7 +53,7 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui) {
             ui.colored_label(rhythm_color(&rhythm), &rhythm);
         });
     } else {
-        ui.label(RichText::new("Select a track in Library. Its measurements light the strips below.").color(Color32::from_rgb(0x93, 0xa0, 0xb5)));
+        ui.label(RichText::new("Select a track in Library. Its measurements light the strips below.").color(app.look.muted()));
     }
 
     let values = app.presets.get(&rhythm_name).cloned().unwrap_or_default();
@@ -80,7 +80,7 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui) {
             knob_row(app, ui, &rhythm_name, "filter_level", "amount", "Share of the 20 Hz–8 kHz energy that has to sit inside the filter.", 0.0, 1.0, ModKind::Fader, false, 2, None, share, level_ok);
         });
         if let Some(heard) = share {
-            ui.label(RichText::new(format!("song inside the filter  {heard:.2}")).color(Color32::from_rgb(0xed, 0xf1, 0xf7)));
+            ui.label(RichText::new(format!("song inside the filter  {heard:.2}")).color(app.look.text()));
         }
     }
 
@@ -97,7 +97,7 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui) {
     });
 
     ui.add_space(6.0);
-    ui.label(RichText::new(&app.lcd).monospace().color(Color32::from_rgb(0xed, 0xf1, 0xf7)));
+    ui.label(RichText::new(&app.lcd).monospace().color(app.look.text()));
 }
 
 fn draw_groups(app: &mut App, ui: &mut egui::Ui, spec: &presets::RhythmSpec, song: Option<&Features>, values: &presets::Values) {
@@ -184,7 +184,7 @@ fn knob_row(
     let linked = !link.is_empty() && app.hover_link == link;
     let (low_word, high_word) = if log { ("low", "high") } else { presets::poles(key, feature) };
     let id = ui.make_persistent_id((rhythm, key));
-    let edited = modulator(ui, id, label, help, current, lo, hi, kind, log, digits, low_word, high_word, link_color(link), linked && !link.is_empty(), song, rule_ok);
+    let edited = modulator(ui, id, label, help, current, lo, hi, kind, log, digits, low_word, high_word, link_color(link), linked && !link.is_empty(), song, rule_ok, app.look.text(), app.look.muted());
     if let Some((value, started, hovered, line)) = edited {
         if hovered {
             app.hover_link = link.to_string();
@@ -213,6 +213,8 @@ fn modulator(
     linked: bool,
     song: Option<f64>,
     rule_ok: Option<bool>,
+    ink: Color32,
+    muted: Color32,
 ) -> Option<(f64, bool, bool, String)> {
     let mut next = value;
     let mut started = false;
@@ -240,11 +242,11 @@ fn modulator(
                 next = from_unit(unit, lo, hi, log);
             }
         }
-        paint_mod(ui, rect, to_unit(next, lo, hi, log), song.map(|heard| to_unit(heard, lo, hi, log)), kind, link, linked);
+        paint_mod(ui, rect, to_unit(next, lo, hi, log), song.map(|heard| to_unit(heard, lo, hi, log)), kind, link, linked, ink);
         ui.horizontal(|ui| {
-            ui.label(RichText::new(low_word).size(9.0).color(Color32::from_rgb(0x93, 0xa0, 0xb5)));
+            ui.label(RichText::new(low_word).size(9.0).color(muted));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(high_word).size(9.0).color(Color32::from_rgb(0x93, 0xa0, 0xb5)));
+                ui.label(RichText::new(high_word).size(9.0).color(muted));
             });
         });
         let shown = if log { format!("{next:.0} Hz") } else { format!("{next:.digits$}") };
@@ -256,7 +258,7 @@ fn modulator(
         ui.label(RichText::new(shown).monospace().color(color));
         if let Some(heard) = song {
             let heard_text = if log { format!("song {heard:.0}") } else { format!("song {heard:.digits$}") };
-            ui.label(RichText::new(heard_text).size(10.0).color(Color32::from_rgb(0x93, 0xa0, 0xb5)));
+            ui.label(RichText::new(heard_text).size(10.0).color(muted));
         }
         let hovered = response.hovered() || response.dragged();
         let line = if let Some(heard) = song {
@@ -269,7 +271,7 @@ fn modulator(
     Some(edited.inner)
 }
 
-fn paint_mod(ui: &egui::Ui, rect: Rect, unit: f32, song: Option<f32>, kind: ModKind, link: Color32, linked: bool) {
+fn paint_mod(ui: &egui::Ui, rect: Rect, unit: f32, song: Option<f32>, kind: ModKind, link: Color32, linked: bool, ink: Color32) {
     let painter = ui.painter();
     let unit = unit.clamp(0.0, 1.0);
     match kind {
@@ -284,7 +286,7 @@ fn paint_mod(ui: &egui::Ui, rect: Rect, unit: f32, song: Option<f32>, kind: ModK
             let angle = start + unit * sweep;
             let tip = center + Vec2::new(angle.cos(), angle.sin()) * (radius - 4.0);
             painter.line_segment([center, tip], Stroke::new(2.0_f32, Color32::from_rgb(0xff, 0x8a, 0x3d)));
-            painter.circle_filled(center, 3.0, Color32::from_rgb(0xed, 0xf1, 0xf7));
+            painter.circle_filled(center, 3.0, ink);
             if let Some(song_unit) = song {
                 let song_angle = start + song_unit.clamp(0.0, 1.0) * sweep;
                 let dot = center + Vec2::new(song_angle.cos(), song_angle.sin()) * (radius - 2.0);
@@ -310,7 +312,7 @@ fn paint_mod(ui: &egui::Ui, rect: Rect, unit: f32, song: Option<f32>, kind: ModK
         }
         ModKind::Rocker => {
             let center = rect.center();
-            painter.circle_filled(center, 4.0, Color32::from_rgb(0xed, 0xf1, 0xf7));
+            painter.circle_filled(center, 4.0, ink);
             let tilt = (unit - 0.5) * 50_f32.to_radians();
             let arm = Vec2::new(tilt.cos(), tilt.sin()) * 28.0;
             painter.line_segment([center - arm, center + arm], Stroke::new(3.0_f32, Color32::from_rgb(0xff, 0x8a, 0x3d)));

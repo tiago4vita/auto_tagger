@@ -1,6 +1,7 @@
 //! Window: library with compare, and a modulator for the rhythm gates.
 
 mod calibrate;
+mod preferences;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -54,17 +55,22 @@ struct App {
     lcd: String,
     dirty: bool,
     gesture: bool,
+    look: preferences::Look,
+    visual_path: PathBuf,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Library,
     Calibrate,
+    Preferences,
 }
 
 impl App {
     fn new(initial: Option<PathBuf>) -> Self {
         let preset_path = presets::find_preset_file();
+        let visual_path = preferences::path_beside(&preset_path);
+        let look = preferences::load(&visual_path);
         let presets = presets::load_presets(&preset_path);
         let folder = initial.map(|path| path.display().to_string()).unwrap_or_default();
         Self {
@@ -92,6 +98,8 @@ impl App {
             lcd: String::new(),
             dirty: false,
             gesture: false,
+            look,
+            visual_path,
         }
     }
 
@@ -317,14 +325,14 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        theme(ctx);
+        preferences::apply(ctx, &self.look);
         self.poll(ctx);
         self.keys(ctx);
         self.flush_save(ctx);
         self.dropped(ctx);
         egui::TopBottomPanel::top("bar").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.heading(RichText::new("Auto Tagger").color(Color32::from_rgb(0xed, 0xf1, 0xf7)));
+                ui.heading(RichText::new("Auto Tagger").color(self.look.text()));
                 ui.separator();
                 if ui.selectable_label(self.page == Page::Library, "Library").clicked() {
                     self.page = Page::Library;
@@ -332,20 +340,35 @@ impl eframe::App for App {
                 if ui.selectable_label(self.page == Page::Calibrate, "Calibrate").clicked() {
                     self.page = Page::Calibrate;
                 }
+                if ui.selectable_label(self.page == Page::Preferences, "Preferences").clicked() {
+                    self.page = Page::Preferences;
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(&self.status).color(Color32::from_rgb(0x93, 0xa0, 0xb5)));
+                    ui.label(RichText::new(&self.status).color(self.look.muted()));
                 });
             });
         });
         if self.page == Page::Library {
-            egui::TopBottomPanel::bottom("details").resizable(true).default_height(240.0).min_height(120.0).show(ctx, |ui| {
-                self.details(ui);
-            });
+            egui::TopBottomPanel::bottom("details")
+                .resizable(true)
+                .default_height(240.0)
+                .min_height(120.0)
+                .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(6, 2)).fill(self.look.background()))
+                .show(ctx, |ui| {
+                    self.details(ui);
+                });
         }
         egui::CentralPanel::default().show(ctx, |ui| match self.page {
             Page::Library => self.library(ui),
             Page::Calibrate => {
                 egui::ScrollArea::vertical().show(ui, |ui| calibrate::show(self, ui));
+            }
+            Page::Preferences => {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    if preferences::show(ui, &mut self.look) {
+                        preferences::save(&self.visual_path, &self.look);
+                    }
+                });
             }
         });
         self.confirm_dialog(ctx);
@@ -374,7 +397,7 @@ impl App {
         });
         ui.label(
             RichText::new("Select a track to unlock Compare. Each block below is one field, and each song is a shade of that field.")
-                .color(Color32::from_rgb(0x93, 0xa0, 0xb5)),
+                .color(self.look.muted()),
         );
         let mut select = None;
         let mut compare = None;
@@ -389,9 +412,9 @@ impl App {
                 } else if added {
                     COMPARED
                 } else if index % 2 == 0 {
-                    Color32::from_rgb(0x18, 0x1d, 0x27)
+                    self.look.surface()
                 } else {
-                    Color32::from_rgb(0x21, 0x28, 0x36)
+                    mix(self.look.surface(), self.look.text(), 0.06)
                 };
                 egui::Frame::new().fill(bg).inner_margin(6.0).show(ui, |ui| {
                     ui.set_min_width(row_width - 12.0);
@@ -415,7 +438,7 @@ impl App {
                                 compare = Some(index);
                             }
                             if !row.existing_vibe.is_empty() || !row.existing_rhythm.is_empty() {
-                                ui.label(RichText::new(format!("was {} / {}", row.existing_vibe, row.existing_rhythm)).color(Color32::from_rgb(0x93, 0xa0, 0xb5)));
+                                ui.label(RichText::new(format!("was {} / {}", row.existing_vibe, row.existing_rhythm)).color(self.look.muted()));
                             }
                             ui.colored_label(rhythm_color(&row.rhythm), &row.rhythm);
                             ui.colored_label(vibe_color(&row.vibe), &row.vibe);
@@ -452,14 +475,23 @@ impl App {
     fn details(&mut self, ui: &mut egui::Ui) {
         let keys = self.compared();
         if keys.is_empty() {
-            ui.label(RichText::new("Select a track to see the scores and the measurements behind the labels.").color(Color32::from_rgb(0x93, 0xa0, 0xb5)));
+            ui.label(RichText::new("Select a track to see the scores and the measurements behind the labels.").color(self.look.muted()));
             return;
         }
-        egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
+        let show_name = keys.len() > 1;
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let width = ui.available_width();
+            ui.set_min_width(width);
+            if !show_name {
+                if let Some(row) = keys.first().and_then(|key| self.rows.get(*key)) {
+                    ui.add(egui::Label::new(RichText::new(&row.track).strong()).truncate());
+                }
+            }
+            let chosen_labels = ["vibe", "rhythm", "was"];
             section_title(ui, "Chosen", SCORES);
-            let chosen_name = name_width(ui, 160.0 + 140.0 + 220.0);
-            header_row(ui, &["", "vibe", "rhythm", "was"], chosen_name, &[160.0, 140.0, 220.0]);
+            grid_row(ui, width, None, &header_slots(&chosen_labels, show_name, &self.look), self.look.text_size);
             for (index, key) in keys.iter().enumerate() {
                 let Some(row) = self.rows.get(*key) else { continue };
                 let was = if row.existing_vibe.is_empty() && row.existing_rhythm.is_empty() {
@@ -467,28 +499,27 @@ impl App {
                 } else {
                     format!("{} / {}", blank(&row.existing_vibe), blank(&row.existing_rhythm))
                 };
-                shade_row(
-                    ui,
-                    index,
-                    SCORES,
-                    &[
-                        RichText::new(&row.track).monospace(),
-                        RichText::new(blank(&row.vibe)).color(vibe_color(&row.vibe)).monospace(),
-                        RichText::new(blank(&row.rhythm)).color(rhythm_color(&row.rhythm)).monospace(),
-                        RichText::new(was).monospace(),
-                    ],
-                    chosen_name,
-                    &[160.0, 140.0, 220.0],
-                );
+                let mut slots = Vec::new();
+                if show_name {
+                    let (fg, _) = field_shade(SCORES, index);
+                    slots.push(name_slot(&row.track, fg));
+                }
+                slots.push(Slot { text: RichText::new(blank(&row.vibe)).color(vibe_color(&row.vibe)).monospace(), tip: field_tip("vibe").to_string() });
+                slots.push(Slot { text: RichText::new(blank(&row.rhythm)).color(rhythm_color(&row.rhythm)).monospace(), tip: field_tip("rhythm").to_string() });
+                slots.push(Slot { text: RichText::new(was).color(self.look.muted()).monospace(), tip: field_tip("was").to_string() });
+                let (_, bg) = field_shade(SCORES, index);
+                grid_row(ui, width, Some(bg), &slots, self.look.text_size);
             }
-            measure_block(ui, "Energy", ENERGY, &keys, &self.rows, &[("BPM", "bpm", 1), ("RMS", "rms_mean", 3), ("slope", "rel_slope", 3), ("dyn", "dynamic_range_db", 1)]);
-            measure_block(ui, "Tone", TONE, &keys, &self.rows, &[("cent", "centroid", 0), ("flat", "flatness", 3), ("harm", "harmonic_ratio", 2), ("maj", "majorness", 2), ("min", "minorness", 2)]);
+            measure_block(ui, width, "Energy", ENERGY, &keys, &self.rows, show_name, &[("BPM", "bpm", 1), ("RMS", "rms_mean", 3), ("slope", "rel_slope", 3), ("dyn", "dynamic_range_db", 1)], &self.look);
+            measure_block(ui, width, "Tone", TONE, &keys, &self.rows, show_name, &[("cent", "centroid", 0), ("flat", "flatness", 3), ("harm", "harmonic_ratio", 2), ("maj", "majorness", 2), ("min", "minorness", 2)], &self.look);
             measure_block(
                 ui,
+                width,
                 "Groove",
                 GROOVE,
                 &keys,
                 &self.rows,
+                show_name,
                 &[
                     ("onsets", "onset_density", 2),
                     ("crest", "onset_crest", 2),
@@ -500,9 +531,10 @@ impl App {
                     ("phrase", "phrase_volatility", 2),
                     ("pitch", "pitch_volatility", 2),
                 ],
+                &self.look,
             );
-            score_block(ui, "Vibe scores", SCORES, &keys, &self.rows, &VIBES, true);
-            score_block(ui, "Rhythm scores", Color32::from_rgb(0xff, 0x8a, 0x3d), &keys, &self.rows, &RHYTHMS, false);
+            score_block(ui, width, "Vibe scores", SCORES, &keys, &self.rows, &VIBES, show_name, &self.look);
+            score_block(ui, width, "Rhythm scores", Color32::from_rgb(0xff, 0x8a, 0x3d), &keys, &self.rows, &RHYTHMS, show_name, &self.look);
         });
     }
 
@@ -541,17 +573,17 @@ impl App {
     }
 }
 
-fn measure_block(ui: &mut egui::Ui, title: &str, color: Color32, keys: &[usize], rows: &[TrackResult], fields: &[(&str, &str, usize)]) {
-    ui.add_space(8.0);
+fn measure_block(ui: &mut egui::Ui, width: f32, title: &str, color: Color32, keys: &[usize], rows: &[TrackResult], show_name: bool, fields: &[(&str, &str, usize)], look: &preferences::Look) {
+    ui.add_space(6.0);
     section_title(ui, title, color);
-    let mut headers = vec![""];
-    headers.extend(fields.iter().map(|(label, _, _)| *label));
-    let widths: Vec<f32> = fields.iter().map(|_| 72.0).collect();
-    let name = name_width(ui, 72.0 * fields.len() as f32);
-    header_row(ui, &headers, name, &widths);
+    grid_row(ui, width, None, &header_slots(&fields.iter().map(|(label, _, _)| *label).collect::<Vec<_>>(), show_name, look), look.text_size);
     for (index, key) in keys.iter().enumerate() {
         let Some(row) = rows.get(*key) else { continue };
-        let mut cells = vec![RichText::new(&row.track).monospace()];
+        let mut slots = Vec::new();
+        if show_name {
+            let (fg, _) = field_shade(color, index);
+            slots.push(name_slot(&row.track, fg));
+        }
         if let Some(features) = &row.features {
             for (_, field, digits) in fields {
                 let number = read_feature(features, field);
@@ -565,34 +597,39 @@ fn measure_block(ui: &mut egui::Ui, title: &str, color: Color32, keys: &[usize],
                         _ => format!("{number:.2}"),
                     }
                 };
-                cells.push(RichText::new(text).monospace());
+                let (low, high) = feature_span(field);
+                slots.push(Slot { text: RichText::new(text).color(heat_color(number, low, high)).monospace(), tip: field_tip(field).to_string() });
             }
         } else {
-            cells.push(RichText::new(row.error.clone().unwrap_or_else(|| "no measurements".to_string())).monospace());
+            slots.push(Slot {
+                text: RichText::new(row.error.clone().unwrap_or_else(|| "no measurements".to_string())).color(Color32::from_rgb(0xff, 0x6b, 0x6b)).monospace(),
+                tip: String::new(),
+            });
         }
-        shade_row(ui, index, color, &cells, name, &widths);
+        let (_, bg) = field_shade(color, index);
+        grid_row(ui, width, Some(bg), &slots, look.text_size);
     }
 }
 
-fn score_block(ui: &mut egui::Ui, title: &str, color: Color32, keys: &[usize], rows: &[TrackResult], names: &[&str], vibe: bool) {
-    ui.add_space(8.0);
+fn score_block(ui: &mut egui::Ui, width: f32, title: &str, color: Color32, keys: &[usize], rows: &[TrackResult], names: &[&str], show_name: bool, look: &preferences::Look) {
+    ui.add_space(6.0);
     section_title(ui, title, color);
-    let mut headers = vec![""];
-    headers.extend(names.iter().copied());
-    let column = if vibe { 72.0 } else { 92.0 };
-    let widths: Vec<f32> = names.iter().map(|_| column).collect();
-    let name = name_width(ui, column * names.len() as f32);
-    header_row(ui, &headers, name, &widths);
+    grid_row(ui, width, None, &header_slots(names, show_name, look), look.text_size);
     for (index, key) in keys.iter().enumerate() {
         let Some(row) = rows.get(*key) else { continue };
-        let scores = if vibe { &row.vibe_scores } else { &row.rhythm_scores };
-        let mut cells = vec![RichText::new(&row.track).monospace()];
+        let scores = if title.starts_with("Vibe") { &row.vibe_scores } else { &row.rhythm_scores };
+        let mut slots = Vec::new();
+        if show_name {
+            let (fg, _) = field_shade(color, index);
+            slots.push(name_slot(&row.track, fg));
+        }
         for name in names {
             let value = scores.iter().find(|(label, _)| label == name).map(|(_, value)| *value).unwrap_or(0.0);
-            let tone = if vibe { vibe_color(name) } else { rhythm_color(name) };
-            cells.push(RichText::new(format!("{value:.2}")).color(tone).monospace());
+            let tip = format!("{}\nHigher is a stronger match.", field_tip(name));
+            slots.push(Slot { text: RichText::new(format!("{value:.2}")).color(heat_color(value, 0.0, 2.0)).monospace(), tip });
         }
-        shade_row(ui, index, color, &cells, name, &widths);
+        let (_, bg) = field_shade(color, index);
+        grid_row(ui, width, Some(bg), &slots, look.text_size);
     }
 }
 
@@ -600,40 +637,159 @@ fn section_title(ui: &mut egui::Ui, title: &str, color: Color32) {
     ui.label(RichText::new(title).color(color).strong());
 }
 
-fn name_width(ui: &egui::Ui, reserved: f32) -> f32 {
-    (ui.available_width() - reserved - 16.0).max(160.0)
+struct Slot {
+    text: RichText,
+    tip: String,
 }
 
-fn header_row(ui: &mut egui::Ui, labels: &[&str], name_width: f32, widths: &[f32]) {
-    ui.set_min_width(ui.available_width());
-    ui.horizontal(|ui| {
-        for (index, label) in labels.iter().enumerate() {
-            let width = if index == 0 { name_width } else { widths.get(index - 1).copied().unwrap_or(72.0) };
-            ui.add_sized([width, 16.0], egui::Label::new(RichText::new(*label).size(11.0).color(Color32::from_rgb(0x93, 0xa0, 0xb5)).monospace()));
-        }
-    });
+fn name_slot(track: &str, color: Color32) -> Slot {
+    Slot { text: RichText::new(track).color(color).monospace(), tip: track.to_string() }
 }
 
-fn shade_row(ui: &mut egui::Ui, index: usize, base: Color32, cells: &[RichText], name_width: f32, widths: &[f32]) {
-    let (fg, bg) = field_shade(base, index);
-    egui::Frame::new().fill(bg).inner_margin(4.0).show(ui, |ui| {
-        ui.set_min_width(ui.available_width());
-        ui.horizontal(|ui| {
-            for (cell_index, cell) in cells.iter().enumerate() {
-                let width = if cell_index == 0 { name_width } else { widths.get(cell_index - 1).copied().unwrap_or(72.0) };
-                let text = if cell_index == 0 { cell.clone().color(fg) } else { cell.clone() };
-                if cell_index == 0 {
-                    ui.scope(|ui| {
-                        ui.set_min_width(width);
-                        ui.set_max_width(width);
-                        ui.add(egui::Label::new(text).wrap_mode(egui::TextWrapMode::Wrap));
-                    });
-                } else {
-                    ui.add_sized([width, 16.0], egui::Label::new(text));
-                }
-            }
+fn header_slots(labels: &[&str], show_name: bool, look: &preferences::Look) -> Vec<Slot> {
+    let muted = look.muted();
+    let mut slots = Vec::new();
+    if show_name {
+        slots.push(Slot { text: RichText::new("track").color(muted).monospace(), tip: "File name. The tail is cut when the values need the width.".to_string() });
+    }
+    for label in labels {
+        let key = header_key(label);
+        slots.push(Slot {
+            text: RichText::new(*label).color(muted).monospace(),
+            tip: field_tip(key).to_string(),
         });
-    });
+    }
+    slots
+}
+
+fn header_key(label: &str) -> &str {
+    match label {
+        "BPM" => "bpm",
+        "RMS" => "rms_mean",
+        "slope" => "rel_slope",
+        "dyn" => "dynamic_range_db",
+        "cent" => "centroid",
+        "flat" => "flatness",
+        "harm" => "harmonic_ratio",
+        "maj" => "majorness",
+        "min" => "minorness",
+        "onsets" => "onset_density",
+        "crest" => "onset_crest",
+        "sub" => "sub_ratio",
+        "hold" => "sub_continuity",
+        "off" => "bass_offbeat",
+        "grid" => "beat_regularity",
+        "swing" => "swing",
+        "phrase" => "phrase_volatility",
+        "pitch" => "pitch_volatility",
+        _ => label,
+    }
+}
+
+fn grid_row(ui: &mut egui::Ui, width: f32, bg: Option<Color32>, slots: &[Slot], text_size: f32) {
+    let height = text_size + 6.0;
+    let count = slots.len().max(1);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    if let Some(bg) = bg {
+        ui.painter().rect_filled(rect, 0.0, bg);
+    }
+    let pointer = ui.input(|input| input.pointer.hover_pos());
+    let mut x = rect.left();
+    for (index, slot) in slots.iter().enumerate() {
+        let slot_width = if index + 1 == count { (rect.right() - x).max(1.0) } else { width / count as f32 };
+        let cell = egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(slot_width, height));
+        x += slot_width;
+        paint_slot(ui, cell, slot);
+        if slot.tip.is_empty() {
+            continue;
+        }
+        if pointer.is_some_and(|pos| cell.contains(pos)) {
+            let id = ui.id().with(("field-tip", index, rect.top().to_bits()));
+            egui::show_tooltip_at_pointer(ui.ctx(), ui.layer_id(), id, |ui| {
+                ui.label(&slot.tip);
+            });
+        }
+    }
+}
+
+fn paint_slot(ui: &egui::Ui, cell: egui::Rect, slot: &Slot) {
+    let text: egui::WidgetText = slot.text.clone().into();
+    let mut job = text.into_layout_job(ui.style(), egui::FontSelection::Default, egui::Align::Center);
+    job.wrap.max_width = (cell.width() - 8.0).max(4.0);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    let galley = ui.fonts(|fonts| fonts.layout_job(job));
+    let pos = egui::pos2(cell.left() + 4.0, cell.center().y - galley.size().y * 0.5);
+    ui.painter().galley(pos, galley, egui::Color32::PLACEHOLDER);
+}
+
+fn heat_color(value: f64, low: f64, high: f64) -> Color32 {
+    let t = if high <= low { 0.0 } else { ((value - low) / (high - low)).clamp(0.0, 1.0) as f32 };
+    let green = [0x3e_u8, 0xcf, 0x8e];
+    let yellow = [0xff_u8, 0xd1, 0x66];
+    let red = [0xff_u8, 0x5c, 0x5c];
+    let (from, to, blend) = if t < 0.5 { (green, yellow, t * 2.0) } else { (yellow, red, (t - 0.5) * 2.0) };
+    let channel = |index: usize| (from[index] as f32 + (to[index] as f32 - from[index] as f32) * blend).round() as u8;
+    Color32::from_rgb(channel(0), channel(1), channel(2))
+}
+
+fn field_tip(field: &str) -> &'static str {
+    match field {
+        "bpm" => "Tempo of this minute, in beats per minute.",
+        "rms_mean" => "Average loudness. Higher is louder.",
+        "rel_slope" => "Loudness change per second. Rising builds tension. Falling lets it go.",
+        "dynamic_range_db" => "Gap between the loud and quiet moments, in decibels.",
+        "centroid" => "Brightness, in hertz. Higher is a brighter mix.",
+        "flatness" => "How noisy the spectrum is. Low is tonal. High is hiss or distortion.",
+        "harmonic_ratio" => "Share of the sound in stable tones rather than drums.",
+        "majorness" => "How well the harmony fits a major scale. Higher leans warm.",
+        "minorness" => "How well the harmony fits a minor scale. Higher leans dark.",
+        "onset_density" => "Drum hits per second.",
+        "onset_crest" => "How sharp the hits are against the bed. High means each hit is defined.",
+        "sub_ratio" => "Share of energy in the sub, from 20 to 120 Hz.",
+        "sub_continuity" => "How steadily the sub holds. High is a sub that does not let go.",
+        "bass_offbeat" => "How much of the low end lands between the beats instead of on them.",
+        "beat_regularity" => "How close the kicks sit to a straight grid.",
+        "swing" => "How far the off-beats lean late.",
+        "phrase_volatility" => "How much loudness jumps between phrases. Low is even. High is a drop or a lift.",
+        "pitch_volatility" => "How much the mid-band pitch moves between phrases. Melody and filter movement live here.",
+        "vibe" => "Emotion written to the Comment tag.",
+        "rhythm" => "Drum and bass pattern written to Grouping.",
+        "was" => "Vibe and rhythm already stored on the file.",
+        "warm" => "Uplift and space. Full, even, and more major than dark. Low phrase movement.",
+        "chill" => "Low tension and an even minute. A busy groove can still be chill if nothing is climbing.",
+        "hypnotic" => "A repeating line that still moves, such as an acid filter, without becoming a drop.",
+        "dark" => "Pressure and a dull, noisy, or minor spectrum. Not the same thing as quiet.",
+        "peak" => "Impact. Phrases do not match each other, as in a drop.",
+        "release" => "Tension letting go. The minute slopes down, or it falls after a crest.",
+        "driving" => "Kicks and bass on the bar, with clear peaks and a sub that does not hold between the kicks.",
+        "bouncy" => "The low note sits off the bar and jumps, then repeats. Trance two-note bass lives here.",
+        "rolling" => "The sub holds under the drums, and the low end sits off the bar.",
+        "broken" => "Hits that leave a straight 4/4, or a repeating cell in the bright band.",
+        "minimal" => "Few hits, each one clear.",
+        "percussive" => "Dense mid-band drums: tribal, funk, cumbia, phonk.",
+        _ => "Measured on the one-minute slice.",
+    }
+}
+
+fn feature_span(field: &str) -> (f64, f64) {
+    match field {
+        "bpm" => (70.0, 180.0),
+        "rms_mean" => (0.015, 0.18),
+        "rel_slope" => (-0.05, 0.05),
+        "dynamic_range_db" => (3.0, 20.0),
+        "centroid" => (400.0, 4500.0),
+        "flatness" => (0.001, 0.25),
+        "harmonic_ratio" => (0.2, 0.95),
+        "majorness" | "minorness" => (0.0, 1.0),
+        "onset_density" => (0.3, 8.0),
+        "onset_crest" => (1.2, 5.5),
+        "sub_ratio" => (0.0, 0.5),
+        "sub_continuity" | "bass_offbeat" | "beat_regularity" => (0.0, 1.0),
+        "swing" => (0.0, 0.5),
+        "phrase_volatility" | "pitch_volatility" => (0.0, 0.4),
+        _ => (0.0, 1.0),
+    }
 }
 
 fn field_shade(base: Color32, index: usize) -> (Color32, Color32) {
@@ -690,19 +846,6 @@ fn drop_label(paths: &[PathBuf]) -> String {
 
 fn blank(value: &str) -> &str {
     if value.is_empty() { "—" } else { value }
-}
-
-fn theme(ctx: &egui::Context) {
-    let mut visuals = egui::Visuals::dark();
-    visuals.window_fill = Color32::from_rgb(0x10, 0x13, 0x18);
-    visuals.panel_fill = Color32::from_rgb(0x10, 0x13, 0x18);
-    visuals.extreme_bg_color = Color32::from_rgb(0x18, 0x1d, 0x27);
-    visuals.faint_bg_color = Color32::from_rgb(0x21, 0x28, 0x36);
-    visuals.override_text_color = Some(Color32::from_rgb(0xed, 0xf1, 0xf7));
-    visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(0x18, 0x1d, 0x27);
-    visuals.widgets.inactive.bg_fill = Color32::from_rgb(0x21, 0x28, 0x36);
-    visuals.selection.bg_fill = Color32::from_rgb(0xff, 0x8a, 0x3d);
-    ctx.set_visuals(visuals);
 }
 
 fn primary(label: &str) -> &str {
