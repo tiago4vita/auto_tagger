@@ -1,0 +1,73 @@
+{
+  "driving": {
+    "bonus": 1.15,
+    "regularity_min": 0.62,
+    "crest_min": 2.2,
+    "swing_max": 0.35,
+    "sync_max": 0.45,
+    "density_min": 1.0,
+    "density_max": 5.5,
+    "sub_min": 0.1,
+    "sub_max": 0.4,
+    "continuity_max": 0.82,
+    "offbeat_max": 0.58
+  },
+  "rolling": {
+    "bonus": 0.8500000000000001,
+    "sub_min": 0.18,
+    "continuity_min": 0.82,
+    "regularity_min": 0.88,
+    "swing_max": 0.4,
+    "offbeat_min": 0.46
+  },
+  "bouncy": {
+    "bonus": 2.2,
+    "pull_driving": 1.2,
+    "pull_rolling": 0.8,
+    "clear_sub_min": 0.12,
+    "clear_regularity_min": 0.35,
+    "clear_swing_min": 0.4,
+    "off_sub_min": 0.12,
+    "off_regularity_min": 0.4,
+    "off_offbeat_min": 0.55,
+    "off_continuity_max": 0.88,
+    "soft_sub_min": 0.12,
+    "soft_regularity_min": 0.35,
+    "soft_swing_min": 0.24,
+    "soft_regularity_max": 0.63,
+    "soft_density_min": 4.0
+  },
+  "broken": {
+    "bonus": 1.6,
+    "pull_driving": 1.0,
+    "pull_rolling": 0.8,
+    "pull_percussive": 0.6,
+    "amen_crest_min": 2.1500000000000004,
+    "amen_regularity_max": 0.5,
+    "amen_ioi_min": 0.6,
+    "cell_crest_min": 3.95,
+    "cell_regularity_min": 0.72,
+    "cell_ioi_min": 0.18,
+    "cell_ioi_max": 0.34,
+    "cell_swing_min": 0.15,
+    "cell_swing_max": 0.4,
+    "filter_type": 1.0,
+    "filter_lo": 3172.0,
+    "filter_hi": 8000.0,
+    "filter_level": 0.54
+  },
+  "minimal": {
+    "bonus": 1.4,
+    "density_max": 1.6,
+    "crest_min": 2.0
+  },
+  "percussive": {
+    "bonus": 1.5,
+    "density_min": 3.0,
+    "percussive_min": 0.35,
+    "filter_type": 2.0,
+    "filter_lo": 200.0,
+    "filter_hi": 2000.0,
+    "filter_level": 0.22
+  }
+}
